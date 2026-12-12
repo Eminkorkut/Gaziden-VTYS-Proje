@@ -44,6 +44,7 @@ namespace Gaziden_VTYS_Proje
         };
 
         protected readonly InMemoryListingStore _listingStore;
+        protected readonly InMemoryUserStore _userStore;
         protected readonly ListingDraftModel _draft = new ListingDraftModel();
         protected readonly bool[] _completedSteps = new bool[5];
         protected readonly Font _stepFontActive = new Font(AppTheme.FontFamilySemibold, 9.5F, FontStyle.Bold);
@@ -70,14 +71,20 @@ namespace Gaziden_VTYS_Proje
         }
 
         public CreateListingForm()
-            : this(null)
+            : this(null, null)
         {
         }
 
         public CreateListingForm(InMemoryListingStore listingStore)
+            : this(listingStore, null)
+        {
+        }
+
+        public CreateListingForm(InMemoryListingStore listingStore, InMemoryUserStore userStore)
         {
             EditorMode = ListingEditorMode.Create;
             _listingStore = listingStore;
+            _userStore = userStore;
 
             InitializeComponent();
             BuildStepFormFields();
@@ -1362,10 +1369,14 @@ namespace Gaziden_VTYS_Proje
             btnPublish.Enabled = false;
             try
             {
+                UserPreviewModel currentUser = _userStore != null ? _userStore.GetCurrentUser() : null;
+                string sellerName = currentUser != null ? currentUser.FullName : "Örnek Kullanıcı";
+                string sellerPhone = currentUser != null ? currentUser.Phone : "0500 000 99 00";
+
                 PublishedListing = _listingStore.AddFromDraft(
                     _draft,
-                    "Misafir Kullanıcı (Önizleme)",
-                    "0500 000 99 00");
+                    sellerName,
+                    sellerPhone);
 
                 _isPublished = true;
 

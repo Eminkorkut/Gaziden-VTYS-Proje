@@ -1,26 +1,13 @@
 using System;
 using System.Drawing;
-using System.Linq;
-using System.Text.RegularExpressions;
 using System.Windows.Forms;
+using Gaziden_VTYS_Proje.Helpers;
 using Gaziden_VTYS_Proje.UI.Theme;
 
 namespace Gaziden_VTYS_Proje
 {
     public partial class RegisterForm : Form
     {
-        private static readonly Regex EmailPattern = new Regex(
-            @"^[^@\s]+@[^@\s]+\.[^@\s]+$",
-            RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-        private static readonly Regex TurkishPhonePattern = new Regex(
-            @"^(?:\+90|0)?5\d{9}$",
-            RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-        private static readonly Regex PhoneSeparatorsPattern = new Regex(
-            @"[\s\-\(\)]",
-            RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
         private bool _firstNameFocused;
         private bool _lastNameFocused;
         private bool _emailFocused;
@@ -290,80 +277,22 @@ namespace Gaziden_VTYS_Proje
 
         private static bool IsValidPersonName(string value)
         {
-            if (string.IsNullOrWhiteSpace(value) || value.Length > 50)
-            {
-                return false;
-            }
-
-            bool hasLetter = false;
-            foreach (char ch in value)
-            {
-                if (char.IsLetter(ch))
-                {
-                    hasLetter = true;
-                }
-                else if (ch == ' ' || ch == '-' || ch == '\'' || ch == '\u2019')
-                {
-                    continue;
-                }
-                else
-                {
-                    return false;
-                }
-            }
-
-            return hasLetter;
+            return UserValidationHelper.IsValidPersonName(value);
         }
 
         private static bool IsValidEmailFormat(string email)
         {
-            if (string.IsNullOrWhiteSpace(email) || email.Length > 254 || email.Contains(".."))
-            {
-                return false;
-            }
-
-            return EmailPattern.IsMatch(email);
+            return UserValidationHelper.IsValidEmail(email);
         }
 
         private static bool IsValidTurkishPhone(string rawPhone)
         {
-            if (string.IsNullOrWhiteSpace(rawPhone))
-            {
-                return false;
-            }
-
-            string cleaned = PhoneSeparatorsPattern.Replace(rawPhone, string.Empty);
-            return TurkishPhonePattern.IsMatch(cleaned);
+            return UserValidationHelper.IsValidTurkishPhone(rawPhone);
         }
 
         private static string ValidatePassword(string password)
         {
-            if (password.Length < 8)
-            {
-                return "Şifre en az 8 karakter uzunluğunda olmalıdır.";
-            }
-
-            if (password.Length > 128)
-            {
-                return "Şifre en fazla 128 karakter uzunluğunda olmalıdır.";
-            }
-
-            if (!password.Any(char.IsUpper))
-            {
-                return "Şifre en az bir büyük harf içermelidir.";
-            }
-
-            if (!password.Any(char.IsLower))
-            {
-                return "Şifre en az bir küçük harf içermelidir.";
-            }
-
-            if (!password.Any(char.IsDigit))
-            {
-                return "Şifre en az bir rakam içermelidir.";
-            }
-
-            return null;
+            return UserValidationHelper.ValidatePassword(password);
         }
 
         private void ResetErrorStates()

@@ -15,6 +15,7 @@ namespace Gaziden_VTYS_Proje
         private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
 
         private readonly bool _isPreviewMode;
+        private readonly InMemoryUserStore _userStore = new InMemoryUserStore();
         private readonly InMemoryListingStore _listingStore = new InMemoryListingStore();
         private readonly InMemoryFavoriteStore _favoriteStore;
         private readonly Font _navFontActive = new Font(AppTheme.FontFamilySemibold, 10F, FontStyle.Bold);
@@ -22,11 +23,18 @@ namespace Gaziden_VTYS_Proje
         private HomeControl _homeControl;
         private MyListingsControl _myListingsControl;
         private FavoritesControl _favoritesControl;
+        private ProfileControl _profileControl;
         private UserControl _activeControl;
         private Button _activeNavButton;
         private bool _isDetailOpen;
         private bool _isCreateOpen;
         private bool _isEditOpen;
+        private bool _bypassCloseGuard;
+
+        public InMemoryUserStore UserStore
+        {
+            get { return _userStore; }
+        }
 
         public InMemoryListingStore ListingStore
         {
@@ -58,6 +66,8 @@ namespace Gaziden_VTYS_Proje
 
             _listingStore.ListingsChanged += ListingStore_ListingsChanged;
             _favoriteStore.FavoriteChanged += FavoriteStore_FavoriteChanged;
+            _userStore.UserProfileUpdated += UserStore_UserProfileUpdated;
+            FormClosing += MainForm_FormClosing;
         }
 
         private void ApplyTheme()
@@ -102,15 +112,27 @@ namespace Gaziden_VTYS_Proje
             if (_isPreviewMode)
             {
                 Text = "Gaziden - Taşıt Alım Satım Platformu (Önizleme Modu)";
-                lblUserName.Text = "Misafir Kullanıcı (Önizleme)";
                 lblPreviewBadge.Visible = true;
             }
             else
             {
                 Text = "Gaziden - Taşıt Alım Satım Platformu";
-                lblUserName.Text = "Misafir Kullanıcı";
                 lblPreviewBadge.Visible = false;
             }
+
+            UpdateHeaderUserDisplay();
+        }
+
+        private void UpdateHeaderUserDisplay()
+        {
+            UserPreviewModel currentUser = _userStore.GetCurrentUser();
+            string displayName = (currentUser != null && !string.IsNullOrWhiteSpace(currentUser.FullName))
+                ? currentUser.FullName
+                : "Misafir Kullanıcı";
+
+            lblUserName.Text = _isPreviewMode
+                ? displayName + " (Önizleme)"
+                : displayName;
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -158,8 +180,40 @@ namespace Gaziden_VTYS_Proje
             }
         }
 
+        public bool CanLeaveActiveControl()
+        {
+            if (_activeControl == _profileControl && _profileControl != null && !_profileControl.IsDisposed)
+            {
+                if (_profileControl.HasUnsavedProfileChanges())
+                {
+                    DialogResult result = MessageBox.Show(
+                        "Kaydedilmemiş profil değişiklikleriniz bulunuyor. Bu ekrandan ayrılmak istediğinizden emin misiniz?",
+                        "Gaziden - Kaydedilmemiş Değişiklikler",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button2);
+
+                    if (result != DialogResult.Yes)
+                    {
+                        return false;
+                    }
+
+                    _profileControl.DiscardUnsavedChanges();
+                }
+
+                _profileControl.ClearPasswordFields();
+            }
+
+            return true;
+        }
+
         public void NavigateToHome()
         {
+            if (_activeControl != _homeControl && !CanLeaveActiveControl())
+            {
+                return;
+            }
+
             if (_homeControl == null || _homeControl.IsDisposed)
             {
                 _homeControl = new HomeControl();
@@ -176,6 +230,11 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToFavorites()
         {
+            if (_activeControl != _favoritesControl && !CanLeaveActiveControl())
+            {
+                return;
+            }
+
             if (_favoritesControl == null || _favoritesControl.IsDisposed)
             {
                 _favoritesControl = new FavoritesControl();
@@ -195,6 +254,11 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToMyListings()
         {
+            if (_activeControl != _myListingsControl && !CanLeaveActiveControl())
+            {
+                return;
+            }
+
             if (_myListingsControl == null || _myListingsControl.IsDisposed)
             {
                 _myListingsControl = new MyListingsControl();
@@ -213,6 +277,25 @@ namespace Gaziden_VTYS_Proje
             SetActiveNavigationButton(btnMyListings);
         }
 
+        public void NavigateToProfile()
+        {
+            if (_profileControl == null || _profileControl.IsDisposed)
+            {
+                _profileControl = new ProfileControl();
+                _profileControl.Dock = DockStyle.Fill;
+                _profileControl.SetStores(_userStore, _listingStore, _favoriteStore);
+                _profileControl.NavigateToMyListingsRequested += ProfileControl_NavigateToMyListingsRequested;
+                _profileControl.NavigateToFavoritesRequested += ProfileControl_NavigateToFavoritesRequested;
+            }
+            else
+            {
+                _profileControl.RefreshData();
+            }
+
+            ShowContentControl(_profileControl);
+            SetActiveNavigationButton(btnProfile);
+        }
+
         private void ShowContentControl(UserControl targetControl)
         {
             if (targetControl == null || _activeControl == targetControl)
@@ -226,7 +309,10 @@ namespace Gaziden_VTYS_Proje
                 if (_activeControl != null)
                 {
                     pnlContent.Controls.Remove(_activeControl);
-                    if (_activeControl != _homeControl && _activeControl != _myListingsControl && _activeControl != _favoritesControl)
+                    if (_activeControl != _homeControl &&
+                        _activeControl != _myListingsControl &&
+                        _activeControl != _favoritesControl &&
+                        _activeControl != _profileControl)
                     {
                         _activeControl.Dispose();
                     }
@@ -265,8 +351,10 @@ namespace Gaziden_VTYS_Proje
 
         private void CleanupActiveControls()
         {
+            FormClosing -= MainForm_FormClosing;
             _listingStore.ListingsChanged -= ListingStore_ListingsChanged;
             _favoriteStore.FavoriteChanged -= FavoriteStore_FavoriteChanged;
+            _userStore.UserProfileUpdated -= UserStore_UserProfileUpdated;
 
             if (_homeControl != null)
             {
@@ -302,6 +390,17 @@ namespace Gaziden_VTYS_Proje
                 _favoritesControl = null;
             }
 
+            if (_profileControl != null)
+            {
+                _profileControl.NavigateToMyListingsRequested -= ProfileControl_NavigateToMyListingsRequested;
+                _profileControl.NavigateToFavoritesRequested -= ProfileControl_NavigateToFavoritesRequested;
+                if (!_profileControl.IsDisposed)
+                {
+                    _profileControl.Dispose();
+                }
+                _profileControl = null;
+            }
+
             if (_activeControl != null && !_activeControl.IsDisposed)
             {
                 _activeControl.Dispose();
@@ -330,6 +429,11 @@ namespace Gaziden_VTYS_Proje
             {
                 _favoritesControl.RefreshData();
             }
+
+            if (_profileControl != null && !_profileControl.IsDisposed)
+            {
+                _profileControl.RefreshStatistics();
+            }
         }
 
         private void FavoriteStore_FavoriteChanged(object sender, int listingId)
@@ -343,6 +447,35 @@ namespace Gaziden_VTYS_Proje
             {
                 _favoritesControl.RefreshData();
             }
+
+            if (_profileControl != null && !_profileControl.IsDisposed)
+            {
+                _profileControl.RefreshStatistics();
+            }
+        }
+
+        private void UserStore_UserProfileUpdated(object sender, UserPreviewModel updatedUser)
+        {
+            UpdateHeaderUserDisplay();
+
+            if (_profileControl != null && !_profileControl.IsDisposed)
+            {
+                _profileControl.RefreshData();
+            }
+        }
+
+        private void ProfileControl_NavigateToMyListingsRequested(object sender, ListingStatus? statusFilter)
+        {
+            NavigateToMyListings();
+            if (_activeControl == _myListingsControl && _myListingsControl != null && !_myListingsControl.IsDisposed)
+            {
+                _myListingsControl.SelectStatusTab(statusFilter);
+            }
+        }
+
+        private void ProfileControl_NavigateToFavoritesRequested(object sender, EventArgs e)
+        {
+            NavigateToFavorites();
         }
 
         private void FavoritesControl_ExploreListingsRequested(object sender, EventArgs e)
@@ -414,6 +547,11 @@ namespace Gaziden_VTYS_Proje
 
         private void ExecuteGlobalSearch()
         {
+            if (!CanLeaveActiveControl())
+            {
+                return;
+            }
+
             NavigateToHome();
             if (_homeControl != null)
             {
@@ -460,7 +598,7 @@ namespace Gaziden_VTYS_Proje
             _isDetailOpen = true;
             try
             {
-                using (ListingDetailForm detailForm = new ListingDetailForm(detail, _favoriteStore, _listingStore.CurrentUserId))
+                using (ListingDetailForm detailForm = new ListingDetailForm(detail, _favoriteStore, _listingStore.CurrentUserId, _userStore))
                 {
                     EventHandler<int> favHandler = (s, changedId) =>
                     {
@@ -532,10 +670,15 @@ namespace Gaziden_VTYS_Proje
                 return;
             }
 
+            if (!CanLeaveActiveControl())
+            {
+                return;
+            }
+
             _isCreateOpen = true;
             try
             {
-                using (CreateListingForm createForm = new CreateListingForm(_listingStore))
+                using (CreateListingForm createForm = new CreateListingForm(_listingStore, _userStore))
                 {
                     if (createForm.ShowDialog(this) == DialogResult.OK &&
                         createForm.PublishedListing != null &&
@@ -578,12 +721,31 @@ namespace Gaziden_VTYS_Proje
 
         private void BtnProfile_Click(object sender, EventArgs e)
         {
-            ShowPlannedFeatureInfo("Profilim");
+            NavigateToProfile();
         }
 
         private void BtnLogout_Click(object sender, EventArgs e)
         {
+            if (!CanLeaveActiveControl())
+            {
+                return;
+            }
+
+            _bypassCloseGuard = true;
             Close();
+        }
+
+        private void MainForm_FormClosing(object sender, FormClosingEventArgs e)
+        {
+            if (_bypassCloseGuard)
+            {
+                return;
+            }
+
+            if (!CanLeaveActiveControl())
+            {
+                e.Cancel = true;
+            }
         }
 
         private void PnlBrandIcon_Paint(object sender, PaintEventArgs e)

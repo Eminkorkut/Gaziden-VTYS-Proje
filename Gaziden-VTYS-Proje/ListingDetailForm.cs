@@ -18,6 +18,7 @@ namespace Gaziden_VTYS_Proje
 
         private ListingDetailModel _detail;
         private InMemoryFavoriteStore _favoriteStore;
+        private InMemoryUserStore _userStore;
         private int _currentUserId;
         private int _currentImageIndex;
         private bool _isPhoneVisible;
@@ -60,15 +61,25 @@ namespace Gaziden_VTYS_Proje
         }
 
         public ListingDetailForm(ListingDetailModel detail)
-            : this(detail, null, 0)
+            : this(detail, null, 0, null)
         {
         }
 
         public ListingDetailForm(ListingDetailModel detail, InMemoryFavoriteStore favoriteStore, int currentUserId)
+            : this(detail, favoriteStore, currentUserId, null)
+        {
+        }
+
+        public ListingDetailForm(
+            ListingDetailModel detail,
+            InMemoryFavoriteStore favoriteStore,
+            int currentUserId,
+            InMemoryUserStore userStore)
             : this()
         {
             _favoriteStore = favoriteStore;
             _currentUserId = currentUserId;
+            _userStore = userStore;
 
             if (detail != null)
             {
@@ -313,15 +324,29 @@ namespace Gaziden_VTYS_Proje
             }
         }
 
+        private UserPreviewModel ResolveLiveSellerProfile()
+        {
+            if (_userStore == null || _detail == null || _detail.Preview == null)
+            {
+                return null;
+            }
+
+            return _userStore.GetById(_detail.Preview.OwnerId);
+        }
+
         private void PopulateSellerSection()
         {
-            lblSellerName.Text = FormatText(_detail.SellerName);
+            UserPreviewModel liveSeller = ResolveLiveSellerProfile();
+            string sellerName = liveSeller != null ? liveSeller.FullName : _detail.SellerName;
+            DateTime? membershipDate = liveSeller != null ? (DateTime?)liveSeller.CreatedAt : _detail.SellerMembershipDate;
+
+            lblSellerName.Text = FormatText(sellerName);
             lblSellerType.Text = string.IsNullOrWhiteSpace(_detail.SellerType)
                 ? "Bireysel Satıcı"
                 : _detail.SellerType;
 
-            lblMembershipDate.Text = _detail.SellerMembershipDate.HasValue
-                ? string.Format(TrCulture, "Üyelik Tarihi: {0}", _detail.SellerMembershipDate.Value.ToString("dd.MM.yyyy", TrCulture))
+            lblMembershipDate.Text = membershipDate.HasValue
+                ? string.Format(TrCulture, "Üyelik Tarihi: {0}", membershipDate.Value.ToString("dd.MM.yyyy", TrCulture))
                 : "Üyelik Tarihi: " + UnspecifiedText;
 
             UpdatePhoneDisplay();
@@ -343,7 +368,9 @@ namespace Gaziden_VTYS_Proje
 
             if (_isPhoneVisible)
             {
-                lblSellerPhone.Text = FormatText(_detail != null ? _detail.SellerPhone : null);
+                UserPreviewModel liveSeller = ResolveLiveSellerProfile();
+                string phone = liveSeller != null ? liveSeller.Phone : (_detail != null ? _detail.SellerPhone : null);
+                lblSellerPhone.Text = FormatText(phone);
                 btnShowPhone.Text = "Telefonu Gizle";
             }
             else
