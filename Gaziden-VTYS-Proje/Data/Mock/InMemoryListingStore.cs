@@ -84,6 +84,77 @@ namespace Gaziden_VTYS_Proje.Data.Mock
             return _previews.Where(x => x.Status == ListingStatus.Active).ToList().AsReadOnly();
         }
 
+        /// <summary>
+        /// Merkezi ilan görünürlük kuralı: ilan mevcut, durumu Active, satıcı hesabı Active ve yönetici kısıtlaması yoksa true döner.
+        /// </summary>
+        public bool IsListingVisible(ListingPreviewModel listing, InMemoryUserStore userStore)
+        {
+            if (listing == null)
+            {
+                return false;
+            }
+
+            if (listing.Status != ListingStatus.Active)
+            {
+                return false;
+            }
+
+            if (listing.IsRestricted)
+            {
+                return false;
+            }
+
+            if (userStore != null && !userStore.IsUserActive(listing.OwnerId))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        public IReadOnlyList<ListingPreviewModel> GetVisibleListings(InMemoryUserStore userStore)
+        {
+            return _previews.Where(x => IsListingVisible(x, userStore)).ToList().AsReadOnly();
+        }
+
+        public static bool EnsureActiveAdminSession(SessionContext actingSession, InMemoryUserStore userStore, out string errorMessage)
+        {
+            if (actingSession == null || !actingSession.IsAdmin)
+            {
+                errorMessage = "Bu işlem yalnızca yönetici (Admin) yetkisine sahip oturumlar tarafından gerçekleştirilebilir.";
+                return false;
+            }
+
+            if (userStore != null)
+            {
+                UserPreviewModel adminUser = userStore.GetById(actingSession.UserId);
+                if (adminUser == null || adminUser.Role != UserRole.Admin)
+                {
+                    errorMessage = "Geçerli bir yönetici hesabı bulunamadı.";
+                    return false;
+                }
+
+                if (adminUser.Status != UserStatus.Active)
+                {
+                    errorMessage = "Pasif durumdaki yönetici hesabı ile yönetim işlemi yapılamaz.";
+                    return false;
+                }
+            }
+
+            errorMessage = null;
+            return true;
+        }
+
+        public IReadOnlyList<ListingPreviewModel> GetAllForAdmin(SessionContext actingSession, InMemoryUserStore userStore, out string errorMessage)
+        {
+            if (!EnsureActiveAdminSession(actingSession, userStore, out errorMessage))
+            {
+                return new List<ListingPreviewModel>().AsReadOnly();
+            }
+
+            return _previews.AsReadOnly();
+        }
+
         public IReadOnlyList<ListingPreviewModel> GetByOwnerId(int ownerId)
         {
             return _previews.Where(x => x.OwnerId == ownerId).ToList().AsReadOnly();
@@ -246,18 +317,56 @@ namespace Gaziden_VTYS_Proje.Data.Mock
             return true;
         }
 
+        public bool CanEditByAdmin(int listingId, SessionContext actingSession, InMemoryUserStore userStore, out string errorMessage)
+        {
+            if (!EnsureActiveAdminSession(actingSession, userStore, out errorMessage))
+            {
+                return false;
+            }
+
+            ListingPreviewModel listing = GetById(listingId);
+            if (listing == null)
+            {
+                errorMessage = "Düzenlenecek ilan bulunamadı.";
+                return false;
+            }
+
+            if (listing.Status == ListingStatus.Sold)
+            {
+                errorMessage = "Satıldı durumundaki ilanlar düzenlenemez.";
+                return false;
+            }
+
+            return true;
+        }
+
         public bool UpdateListing(int listingId, int actorUserId, ListingDraftModel draft, out string errorMessage)
+        {
+            if (!CanEdit(listingId, actorUserId, out errorMessage))
+            {
+                return false;
+            }
+
+            return UpdateListingCore(listingId, draft, out errorMessage);
+        }
+
+        public bool UpdateListingByAdmin(int listingId, SessionContext actingSession, InMemoryUserStore userStore, ListingDraftModel draft, out string errorMessage)
+        {
+            if (!CanEditByAdmin(listingId, actingSession, userStore, out errorMessage))
+            {
+                return false;
+            }
+
+            return UpdateListingCore(listingId, draft, out errorMessage);
+        }
+
+        private bool UpdateListingCore(int listingId, ListingDraftModel draft, out string errorMessage)
         {
             errorMessage = null;
 
             if (draft == null)
             {
                 errorMessage = "Güncellenecek ilan verisi geçersiz.";
-                return false;
-            }
-
-            if (!CanEdit(listingId, actorUserId, out errorMessage))
-            {
                 return false;
             }
 
@@ -423,6 +532,12 @@ namespace Gaziden_VTYS_Proje.Data.Mock
                 return false;
             }
 
+            if (listing.IsRestricted && newStatus == ListingStatus.Active)
+            {
+                errorMessage = "Bu ilan yönetici tarafından yayından kaldırılmıştır. Yönetici kısıtlaması kaldırılmadan ilan yeniden yayımlanamaz.";
+                return false;
+            }
+
             bool isAllowedTransition =
                 (listing.Status == ListingStatus.Active && (newStatus == ListingStatus.Inactive || newStatus == ListingStatus.Sold)) ||
                 (listing.Status == ListingStatus.Inactive && (newStatus == ListingStatus.Active || newStatus == ListingStatus.Sold));
@@ -434,6 +549,115 @@ namespace Gaziden_VTYS_Proje.Data.Mock
             }
 
             listing.Status = newStatus;
+
+            EventHandler<int> statusHandler = ListingStatusChanged;
+            if (statusHandler != null)
+            {
+                statusHandler(this, listingId);
+            }
+
+            RaiseListingsChanged();
+            return true;
+        }
+
+        public bool RestrictListing(
+            int listingId,
+            SessionContext actingSession,
+            InMemoryUserStore userStore,
+            string reason,
+            string note,
+            out string errorMessage)
+        {
+            if (!EnsureActiveAdminSession(actingSession, userStore, out errorMessage))
+            {
+                return false;
+            }
+
+            ListingPreviewModel listing = GetById(listingId);
+            if (listing == null)
+            {
+                errorMessage = "İlan bulunamadı.";
+                return false;
+            }
+
+            if (listing.Status == ListingStatus.Sold)
+            {
+                errorMessage = "Satıldı durumundaki ilanlara yayından kaldırma kısıtlaması uygulanamaz.";
+                return false;
+            }
+
+            if (listing.IsRestricted)
+            {
+                errorMessage = "Bu ilan zaten yönetici kısıtlamasına sahip.";
+                return false;
+            }
+
+            string cleanReason = (reason ?? string.Empty).Trim();
+            string cleanNote = (note ?? string.Empty).Trim();
+
+            if (string.IsNullOrEmpty(cleanReason))
+            {
+                errorMessage = "Lütfen bir moderasyon nedeni seçin.";
+                return false;
+            }
+
+            if (string.Equals(cleanReason, "Diğer", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(cleanNote))
+            {
+                errorMessage = "'Diğer' nedeni seçildiğinde açıklama girilmesi zorunludur.";
+                return false;
+            }
+
+            if (cleanNote.Length > 500)
+            {
+                errorMessage = "Moderasyon açıklaması en fazla 500 karakter olabilir.";
+                return false;
+            }
+
+            listing.ModerationStatus = ListingModerationStatus.Restricted;
+            listing.ModerationReason = cleanReason;
+            listing.ModerationNote = string.IsNullOrEmpty(cleanNote) ? null : cleanNote;
+            listing.ModeratedAt = DateTime.Now;
+            listing.ModeratedByUserId = actingSession.UserId;
+
+            EventHandler<int> statusHandler = ListingStatusChanged;
+            if (statusHandler != null)
+            {
+                statusHandler(this, listingId);
+            }
+
+            RaiseListingsChanged();
+            return true;
+        }
+
+        public bool RemoveRestriction(
+            int listingId,
+            SessionContext actingSession,
+            InMemoryUserStore userStore,
+            out string errorMessage)
+        {
+            if (!EnsureActiveAdminSession(actingSession, userStore, out errorMessage))
+            {
+                return false;
+            }
+
+            ListingPreviewModel listing = GetById(listingId);
+            if (listing == null)
+            {
+                errorMessage = "İlan bulunamadı.";
+                return false;
+            }
+
+            if (!listing.IsRestricted)
+            {
+                errorMessage = "Bu ilanda aktif bir yönetici kısıtlaması bulunmamaktadır.";
+                return false;
+            }
+
+            listing.ModerationStatus = ListingModerationStatus.Unrestricted;
+            listing.ModerationReason = null;
+            listing.ModerationNote = null;
+            listing.ModeratedAt = null;
+            listing.ModeratedByUserId = null;
 
             EventHandler<int> statusHandler = ListingStatusChanged;
             if (statusHandler != null)
@@ -462,6 +686,29 @@ namespace Gaziden_VTYS_Proje.Data.Mock
                 return false;
             }
 
+            return DeleteCore(listing);
+        }
+
+        public bool DeleteByAdmin(int listingId, SessionContext actingSession, InMemoryUserStore userStore, out string errorMessage)
+        {
+            if (!EnsureActiveAdminSession(actingSession, userStore, out errorMessage))
+            {
+                return false;
+            }
+
+            ListingPreviewModel listing = GetById(listingId);
+            if (listing == null)
+            {
+                errorMessage = "Silinecek ilan bulunamadı.";
+                return false;
+            }
+
+            return DeleteCore(listing);
+        }
+
+        private bool DeleteCore(ListingPreviewModel listing)
+        {
+            int listingId = listing.Id;
             listing.IsFavorite = false;
             listing.CoverImage = null;
 

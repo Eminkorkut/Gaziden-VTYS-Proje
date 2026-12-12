@@ -19,6 +19,7 @@ namespace Gaziden_VTYS_Proje
         private ListingDetailModel _detail;
         private InMemoryFavoriteStore _favoriteStore;
         private InMemoryUserStore _userStore;
+        private SessionContext _viewerSession;
         private int _currentUserId;
         private int _currentImageIndex;
         private bool _isPhoneVisible;
@@ -75,11 +76,22 @@ namespace Gaziden_VTYS_Proje
             InMemoryFavoriteStore favoriteStore,
             int currentUserId,
             InMemoryUserStore userStore)
+            : this(detail, favoriteStore, currentUserId, userStore, null)
+        {
+        }
+
+        public ListingDetailForm(
+            ListingDetailModel detail,
+            InMemoryFavoriteStore favoriteStore,
+            int currentUserId,
+            InMemoryUserStore userStore,
+            SessionContext viewerSession)
             : this()
         {
             _favoriteStore = favoriteStore;
             _currentUserId = currentUserId;
             _userStore = userStore;
+            _viewerSession = viewerSession;
 
             if (detail != null)
             {
@@ -220,7 +232,14 @@ namespace Gaziden_VTYS_Proje
                 "İlan Tarihi: {0}",
                 preview.ListingDate.ToString("dd.MM.yyyy", TrCulture));
 
-            UpdateStatusBadge(preview.Status);
+            bool isAdminReview = _viewerSession != null && _viewerSession.IsAdmin;
+            if (isAdminReview)
+            {
+                btnFavorite.Visible = false;
+                lblHeaderTitle.Text = "İlan Detayları (Yönetici İnceleme)";
+            }
+
+            UpdateStatusBadge(preview);
 
             lblPrice.Text = string.Format(TrCulture, "{0:N0} TL", preview.Price);
 
@@ -236,20 +255,50 @@ namespace Gaziden_VTYS_Proje
             UpdateFavoriteButtonState();
         }
 
-        private void UpdateStatusBadge(ListingStatus status)
+        private void UpdateStatusBadge(ListingPreviewModel preview)
         {
-            if (_lblListingStatus == null)
+            if (_lblListingStatus == null || preview == null)
             {
                 return;
             }
 
-            if (status == ListingStatus.Active)
+            bool isAdminReview = _viewerSession != null && _viewerSession.IsAdmin;
+            if (!isAdminReview && preview.Status == ListingStatus.Active && !preview.IsRestricted)
             {
                 _lblListingStatus.Visible = false;
                 return;
             }
 
             _lblListingStatus.Visible = true;
+
+            if (preview.IsRestricted)
+            {
+                string reason = string.IsNullOrWhiteSpace(preview.ModerationReason) ? "Belirtilmemiş" : preview.ModerationReason;
+                string datePart = preview.ModeratedAt.HasValue
+                    ? " (" + preview.ModeratedAt.Value.ToString("dd.MM.yyyy", TrCulture) + ")"
+                    : string.Empty;
+                _lblListingStatus.Text = string.Format(TrCulture, "Yönetici Kısıtlaması: {0}{1}", reason, datePart);
+                _lblListingStatus.BackColor = AppTheme.Error;
+                _lblListingStatus.ForeColor = AppTheme.Surface;
+                return;
+            }
+
+            if (isAdminReview)
+            {
+                UserPreviewModel seller = ResolveLiveSellerProfile();
+                string sellerStatus = seller != null ? seller.Status.ToTurkishText() : "Bilinmiyor";
+                _lblListingStatus.Text = string.Format(
+                    TrCulture,
+                    "Durum: {0}  •  Satıcı #{1} ({2})  •  Moderasyon: Normal",
+                    preview.Status.ToTurkishText(),
+                    preview.OwnerId,
+                    sellerStatus);
+                _lblListingStatus.BackColor = AppTheme.Dark;
+                _lblListingStatus.ForeColor = AppTheme.Primary;
+                return;
+            }
+
+            ListingStatus status = preview.Status;
             _lblListingStatus.Text = "Durum: " + status.ToTurkishText();
 
             if (status == ListingStatus.Inactive)
@@ -354,8 +403,20 @@ namespace Gaziden_VTYS_Proje
 
         private void UpdatePhoneDisplay()
         {
+            bool isAdminReview = _viewerSession != null && _viewerSession.IsAdmin;
+            bool isOwnerViewing = _detail != null && _detail.Preview != null && _detail.Preview.OwnerId == _currentUserId;
             bool isListingActive = _detail != null && _detail.Preview != null && _detail.Preview.Status == ListingStatus.Active;
-            if (!isListingActive)
+            bool isRestricted = _detail != null && _detail.Preview != null && _detail.Preview.IsRestricted;
+
+            if (!isAdminReview && isRestricted && !isOwnerViewing)
+            {
+                btnShowPhone.Visible = false;
+                lblSellerPhone.ForeColor = AppTheme.Error;
+                lblSellerPhone.Text = "Bu ilan yönetici tarafından yayından kaldırılmıştır.";
+                return;
+            }
+
+            if (!isAdminReview && !isListingActive)
             {
                 btnShowPhone.Visible = false;
                 lblSellerPhone.ForeColor = AppTheme.TextSecondary;
@@ -365,8 +426,7 @@ namespace Gaziden_VTYS_Proje
 
             UserPreviewModel liveSeller = ResolveLiveSellerProfile();
             bool isSellerActive = liveSeller == null || liveSeller.Status == UserStatus.Active;
-            bool isOwnerViewing = _detail != null && _detail.Preview != null && _detail.Preview.OwnerId == _currentUserId;
-            if (!isSellerActive && !isOwnerViewing)
+            if (!isAdminReview && !isSellerActive && !isOwnerViewing)
             {
                 btnShowPhone.Visible = false;
                 lblSellerPhone.ForeColor = AppTheme.TextSecondary;

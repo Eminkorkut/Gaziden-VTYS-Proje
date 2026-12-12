@@ -39,6 +39,8 @@ namespace Gaziden_VTYS_Proje
         }
 
         private readonly int _editingListingId;
+        private readonly SessionContext _actingSession;
+        private readonly InMemoryUserStore _adminUserStore;
         private ListingStatus _editingStatus = ListingStatus.Active;
         private EditSnapshot _originalSnapshot;
         private bool _isSaved;
@@ -63,10 +65,17 @@ namespace Gaziden_VTYS_Proje
         }
 
         public EditListingForm(InMemoryListingStore listingStore, int listingId)
-            : base(listingStore)
+            : this(listingStore, null, null, listingId)
+        {
+        }
+
+        public EditListingForm(InMemoryListingStore listingStore, InMemoryUserStore userStore, SessionContext actingSession, int listingId)
+            : base(listingStore, userStore)
         {
             EditorMode = ListingEditorMode.Edit;
             _editingListingId = listingId;
+            _adminUserStore = userStore;
+            _actingSession = actingSession;
 
             InitializeEditComponents();
             ApplyEditModeChrome();
@@ -133,7 +142,11 @@ namespace Gaziden_VTYS_Proje
         private bool LoadExistingListing(int listingId)
         {
             string errorMessage;
-            if (!_listingStore.CanEdit(listingId, _listingStore.CurrentUserId, out errorMessage))
+            bool canEdit = (_actingSession != null && _actingSession.IsAdmin)
+                ? _listingStore.CanEditByAdmin(listingId, _actingSession, _adminUserStore, out errorMessage)
+                : _listingStore.CanEdit(listingId, _listingStore.CurrentUserId, out errorMessage);
+
+            if (!canEdit)
             {
                 ShowValidation(errorMessage ?? "İlan düzenlenemez.");
                 return false;
@@ -572,11 +585,24 @@ namespace Gaziden_VTYS_Proje
 
             btnSaveChanges.Enabled = false;
             string errorMessage;
-            bool updated = _listingStore.UpdateListing(
-                _editingListingId,
-                _listingStore.CurrentUserId,
-                _draft,
-                out errorMessage);
+            bool updated;
+            if (_actingSession != null && _actingSession.IsAdmin)
+            {
+                updated = _listingStore.UpdateListingByAdmin(
+                    _editingListingId,
+                    _actingSession,
+                    _adminUserStore,
+                    _draft,
+                    out errorMessage);
+            }
+            else
+            {
+                updated = _listingStore.UpdateListing(
+                    _editingListingId,
+                    _listingStore.CurrentUserId,
+                    _draft,
+                    out errorMessage);
+            }
 
             if (!updated)
             {

@@ -23,11 +23,22 @@ namespace Gaziden_VTYS_Proje.Models
         public bool IsFavorite { get; set; }
         public int OwnerId { get; set; }
         public ListingStatus Status { get; set; }
+        public ListingModerationStatus ModerationStatus { get; set; }
+        public string ModerationReason { get; set; }
+        public string ModerationNote { get; set; }
+        public DateTime? ModeratedAt { get; set; }
+        public int? ModeratedByUserId { get; set; }
         public Image CoverImage { get; set; }
+
+        public bool IsRestricted
+        {
+            get { return ModerationStatus == ListingModerationStatus.Restricted; }
+        }
 
         public ListingPreviewModel()
         {
             Status = ListingStatus.Active;
+            ModerationStatus = ListingModerationStatus.Unrestricted;
         }
     }
 }

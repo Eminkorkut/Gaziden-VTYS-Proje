@@ -105,16 +105,12 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private IEnumerable<ListingPreviewModel> GetVisibleActiveListings()
         {
-            IEnumerable<ListingPreviewModel> source = _listingStore != null
-                ? _listingStore.GetActiveListings()
-                : (IEnumerable<ListingPreviewModel>)MockListingDataProvider.GetSampleListings();
-
-            if (_userStore == null)
+            if (_listingStore != null)
             {
-                return source;
+                return _listingStore.GetVisibleListings(_userStore);
             }
 
-            return source.Where(x => _userStore.IsUserActive(x.OwnerId));
+            return MockListingDataProvider.GetSampleListings();
         }
 
         public void EnsureDataLoaded()

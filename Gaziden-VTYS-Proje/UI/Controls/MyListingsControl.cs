@@ -282,19 +282,34 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                         item.ModelYear,
                         item.Mileage);
 
+                    string statusDisplay = item.IsRestricted
+                        ? string.Format(TrCulture, "{0} (Yönetici Kısıtlamalı)", item.Status.ToTurkishText())
+                        : item.Status.ToTurkishText();
+
+                    if (item.IsRestricted && !string.IsNullOrWhiteSpace(item.ModerationReason))
+                    {
+                        string notePart = string.IsNullOrWhiteSpace(item.ModerationNote) ? string.Empty : " — " + item.ModerationNote;
+                        infoText += string.Format(TrCulture, "\r\n[Kısıtlama: {0}{1}]", item.ModerationReason, notePart);
+                    }
+
                     int rowIndex = dgvMyListings.Rows.Add(
                         thumb,
                         "#" + item.Id.ToString(TrCulture),
                         infoText,
                         string.Format(TrCulture, "{0:N0} TL", item.Price),
                         item.ListingDate.ToString("dd.MM.yyyy", TrCulture),
-                        item.Status.ToTurkishText(),
+                        statusDisplay,
                         "İşlemler ▾");
 
                     DataGridViewRow row = dgvMyListings.Rows[rowIndex];
                     row.Tag = item.Id;
                     row.Cells["colInfo"].Style.WrapMode = DataGridViewTriState.True;
                     row.Cells["colPrice"].Style.Font = new Font(AppTheme.FontFamilySemibold, 9.25F, FontStyle.Bold);
+                    if (item.IsRestricted)
+                    {
+                        row.Cells["colStatus"].Style.ForeColor = AppTheme.Error;
+                        row.Cells["colStatus"].ToolTipText = "Moderasyon Nedeni: " + (item.ModerationReason ?? "Belirtilmemiş");
+                    }
                 }
 
                 if (selectedListingId.HasValue)

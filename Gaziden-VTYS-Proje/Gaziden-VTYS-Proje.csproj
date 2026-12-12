@@ -112,11 +112,18 @@
     <Compile Include="UserDetailForm.Designer.cs">
       <DependentUpon>UserDetailForm.cs</DependentUpon>
     </Compile>
+    <Compile Include="ListingModerationForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="ListingModerationForm.Designer.cs">
+      <DependentUpon>ListingModerationForm.cs</DependentUpon>
+    </Compile>
     <Compile Include="Models\ListingPreviewModel.cs" />
     <Compile Include="Models\ListingDetailModel.cs" />
     <Compile Include="Models\ListingGalleryImageModel.cs" />
     <Compile Include="Models\ListingDraftModel.cs" />
     <Compile Include="Models\ListingStatus.cs" />
+    <Compile Include="Models\ListingModerationStatus.cs" />
     <Compile Include="Models\ListingEditorMode.cs" />
     <Compile Include="Models\FavoriteListingModel.cs" />
     <Compile Include="Models\UserPreviewModel.cs" />
@@ -172,6 +179,12 @@
     <Compile Include="UI\Controls\Admin\UserManagementControl.Designer.cs">
       <DependentUpon>UserManagementControl.cs</DependentUpon>
     </Compile>
+    <Compile Include="UI\Controls\Admin\ListingManagementControl.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="UI\Controls\Admin\ListingManagementControl.Designer.cs">
+      <DependentUpon>ListingManagementControl.cs</DependentUpon>
+    </Compile>
     <Compile Include="UI\Theme\AppTheme.cs" />
     <Compile Include="UI\Theme\BrandVisualHelper.cs" />
     <Compile Include="Program.cs" />
@@ -206,6 +219,9 @@
     <EmbeddedResource Include="UserDetailForm.resx">
       <DependentUpon>UserDetailForm.cs</DependentUpon>
     </EmbeddedResource>
+    <EmbeddedResource Include="ListingModerationForm.resx">
+      <DependentUpon>ListingModerationForm.cs</DependentUpon>
+    </EmbeddedResource>
     <EmbeddedResource Include="UI\Controls\HomeControl.resx">
       <DependentUpon>HomeControl.cs</DependentUpon>
     </EmbeddedResource>
@@ -226,6 +242,9 @@
     </EmbeddedResource>
     <EmbeddedResource Include="UI\Controls\Admin\UserManagementControl.resx">
       <DependentUpon>UserManagementControl.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="UI\Controls\Admin\ListingManagementControl.resx">
+      <DependentUpon>ListingManagementControl.cs</DependentUpon>
     </EmbeddedResource>
     <EmbeddedResource Include="Properties\Resources.resx">
       <Generator>ResXFileCodeGenerator</Generator>

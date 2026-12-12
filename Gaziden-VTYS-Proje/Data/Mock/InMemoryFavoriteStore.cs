@@ -81,6 +81,11 @@ namespace Gaziden_VTYS_Proje.Data.Mock
             return _favorites.Count(x => _listingStore.GetById(x.ListingId) != null);
         }
 
+        public int GetFavoriteCountByListingId(int listingId)
+        {
+            return _favorites.Count(x => x.ListingId == listingId);
+        }
+
         public bool IsFavorite(int userId, int listingId)
         {
             return _favorites.Any(x => x.UserId == userId && x.ListingId == listingId);

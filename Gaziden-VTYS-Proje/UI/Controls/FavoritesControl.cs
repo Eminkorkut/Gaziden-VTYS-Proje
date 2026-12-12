@@ -172,9 +172,9 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             }
 
             int totalCount = items.Count;
-            int activeCount = items.Count(x => x.Listing.Status == ListingStatus.Active && IsSellerActive(x.Listing));
-            int inactiveCount = items.Count(x => x.Listing.Status == ListingStatus.Inactive || (x.Listing.Status == ListingStatus.Active && !IsSellerActive(x.Listing)));
+            int activeCount = items.Count(x => _listingStore.IsListingVisible(x.Listing, _userStore));
             int soldCount = items.Count(x => x.Listing.Status == ListingStatus.Sold);
+            int inactiveCount = totalCount - activeCount - soldCount;
             int unavailableCount = inactiveCount + soldCount;
 
             lblTotalFavorites.Text = totalCount.ToString(TrCulture);

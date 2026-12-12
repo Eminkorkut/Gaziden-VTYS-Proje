@@ -23,6 +23,7 @@ namespace Gaziden_VTYS_Proje
 
         private AdminDashboardControl _dashboardControl;
         private UserManagementControl _userManagementControl;
+        private ListingManagementControl _listingManagementControl;
         private UserControl _activeControl;
         private Button _activeNavButton;
         private bool _resourcesCleaned;
@@ -216,7 +217,19 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToListingManagement()
         {
-            ShowPlannedModuleMessage("İlan yönetimi ekranı bir sonraki geliştirme aşamasında etkinleştirilecektir.");
+            if (_listingManagementControl == null || _listingManagementControl.IsDisposed)
+            {
+                _listingManagementControl = new ListingManagementControl();
+                _listingManagementControl.Dock = DockStyle.Fill;
+                _listingManagementControl.SetContext(_appContext, _sessionContext);
+            }
+            else
+            {
+                _listingManagementControl.RefreshData();
+            }
+
+            ShowContentControl(_listingManagementControl);
+            SetActiveNavigationButton(btnListingManagement);
         }
 
         public void NavigateToVehicleManagement()
@@ -251,7 +264,9 @@ namespace Gaziden_VTYS_Proje
                 if (_activeControl != null)
                 {
                     pnlContent.Controls.Remove(_activeControl);
-                    if (_activeControl != _dashboardControl && _activeControl != _userManagementControl)
+                    if (_activeControl != _dashboardControl &&
+                        _activeControl != _userManagementControl &&
+                        _activeControl != _listingManagementControl)
                     {
                         _activeControl.Dispose();
                     }
@@ -315,6 +330,11 @@ namespace Gaziden_VTYS_Proje
             {
                 _userManagementControl.RefreshData();
             }
+
+            if (_listingManagementControl != null && !_listingManagementControl.IsDisposed)
+            {
+                _listingManagementControl.RefreshData();
+            }
         }
 
         private void CleanupAdminResources()
@@ -341,6 +361,15 @@ namespace Gaziden_VTYS_Proje
                     _userManagementControl.Dispose();
                 }
                 _userManagementControl = null;
+            }
+
+            if (_listingManagementControl != null)
+            {
+                if (!_listingManagementControl.IsDisposed)
+                {
+                    _listingManagementControl.Dispose();
+                }
+                _listingManagementControl = null;
             }
 
             if (_dashboardControl != null)
