@@ -484,6 +484,24 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             // Favori durumu ListingPreviewModel örneği üzerinde çalışma zamanı belleğinde korunur.
         }
 
+        public void RefreshListingFavoriteVisual(int listingId)
+        {
+            if (flpListings == null)
+            {
+                return;
+            }
+
+            foreach (Control ctrl in flpListings.Controls)
+            {
+                ListingCardControl card = ctrl as ListingCardControl;
+                if (card != null && card.ListingId == listingId)
+                {
+                    card.RefreshFavoriteVisual();
+                    break;
+                }
+            }
+        }
+
         private void PnlFilters_Paint(object sender, PaintEventArgs e)
         {
             BrandVisualHelper.DrawRoundedCardBorder(e.Graphics, pnlFilters.Size, AppTheme.CardBorder, 6, 1);

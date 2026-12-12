@@ -1,0 +1,671 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Drawing;
+using System.Globalization;
+using System.Windows.Forms;
+using Gaziden_VTYS_Proje.Models;
+using Gaziden_VTYS_Proje.UI.Theme;
+
+namespace Gaziden_VTYS_Proje
+{
+    public partial class ListingDetailForm : Form
+    {
+        private const string UnspecifiedText = "Belirtilmemiş";
+        private const string MaskedPhoneText = "05XX XXX ** **";
+        private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
+
+        private ListingDetailModel _detail;
+        private int _currentImageIndex;
+        private bool _isPhoneVisible;
+
+        public event EventHandler<int> FavoriteStateChanged;
+
+        public int CurrentImageIndex
+        {
+            get { return _currentImageIndex; }
+        }
+
+        public ListingDetailForm()
+        {
+            InitializeComponent();
+            ApplyTheme();
+
+            BrandVisualHelper.EnableDoubleBuffering(pnlHeader);
+            BrandVisualHelper.EnableDoubleBuffering(pnlContent);
+            BrandVisualHelper.EnableDoubleBuffering(pnlGallery);
+            BrandVisualHelper.EnableDoubleBuffering(picMainVehicle);
+            BrandVisualHelper.EnableDoubleBuffering(pnlPriceInfo);
+            BrandVisualHelper.EnableDoubleBuffering(pnlSeller);
+            BrandVisualHelper.EnableDoubleBuffering(pnlSpecifications);
+            BrandVisualHelper.EnableDoubleBuffering(pnlDescription);
+        }
+
+        public ListingDetailForm(ListingDetailModel detail)
+            : this()
+        {
+            if (detail != null)
+            {
+                BindDetail(detail);
+            }
+        }
+
+        private void ApplyTheme()
+        {
+            BackColor = AppTheme.Background;
+            pnlHeader.BackColor = AppTheme.Primary;
+            lblHeaderTitle.ForeColor = AppTheme.Dark;
+            lblBrand.ForeColor = AppTheme.Dark;
+
+            btnBack.BackColor = AppTheme.Dark;
+            btnBack.ForeColor = AppTheme.Surface;
+            btnBack.FlatAppearance.MouseOverBackColor = AppTheme.DarkHover;
+            btnBack.FlatAppearance.MouseDownBackColor = AppTheme.DarkPressed;
+
+            pnlContent.BackColor = AppTheme.Background;
+            pnlListingHeader.BackColor = AppTheme.Surface;
+            lblListingTitle.ForeColor = AppTheme.TextPrimary;
+            lblVehicleSubtitle.ForeColor = AppTheme.Dark;
+            lblLocation.ForeColor = AppTheme.TextSecondary;
+            lblListingId.ForeColor = AppTheme.TextSecondary;
+            lblListingDate.ForeColor = AppTheme.TextSecondary;
+
+            pnlGallery.BackColor = AppTheme.Surface;
+            picMainVehicle.BackColor = AppTheme.Dark;
+            lblImageCounter.ForeColor = AppTheme.Dark;
+            flpThumbnails.BackColor = AppTheme.Surface;
+
+            StyleSecondaryButton(btnPreviousImage);
+            StyleSecondaryButton(btnNextImage);
+
+            pnlPriceInfo.BackColor = AppTheme.Surface;
+            lblPrice.ForeColor = AppTheme.Dark;
+            pnlPriceDivider.BackColor = AppTheme.Divider;
+
+            pnlSeller.BackColor = AppTheme.Surface;
+            lblSellerHeader.ForeColor = AppTheme.TextPrimary;
+            pnlSellerAvatar.BackColor = AppTheme.Background;
+            lblSellerName.ForeColor = AppTheme.TextPrimary;
+            lblSellerType.ForeColor = AppTheme.TextSecondary;
+            lblMembershipDate.ForeColor = AppTheme.TextSecondary;
+            lblSellerPhone.ForeColor = AppTheme.Dark;
+
+            btnShowPhone.BackColor = AppTheme.Dark;
+            btnShowPhone.ForeColor = AppTheme.Surface;
+            btnShowPhone.FlatAppearance.MouseOverBackColor = AppTheme.DarkHover;
+            btnShowPhone.FlatAppearance.MouseDownBackColor = AppTheme.DarkPressed;
+
+            pnlSpecifications.BackColor = AppTheme.Surface;
+            lblSpecsHeader.ForeColor = AppTheme.TextPrimary;
+
+            pnlDescription.BackColor = AppTheme.Surface;
+            lblDescHeader.ForeColor = AppTheme.TextPrimary;
+            txtDescription.BackColor = AppTheme.Surface;
+            txtDescription.ForeColor = AppTheme.TextPrimary;
+        }
+
+        private static void StyleSecondaryButton(Button button)
+        {
+            button.BackColor = AppTheme.Surface;
+            button.ForeColor = AppTheme.Dark;
+            button.FlatAppearance.BorderColor = AppTheme.Border;
+            button.FlatAppearance.MouseOverBackColor = AppTheme.Background;
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            if (!IsInDesignMode())
+            {
+                ClampWindowToWorkingArea();
+            }
+        }
+
+        private bool IsInDesignMode()
+        {
+            return LicenseManager.UsageMode == LicenseUsageMode.Designtime || DesignMode;
+        }
+
+        private void ClampWindowToWorkingArea()
+        {
+            Rectangle workingArea = Screen.FromControl(this).WorkingArea;
+
+            int safeWidth = Math.Min(Width, workingArea.Width);
+            int safeHeight = Math.Min(Height, workingArea.Height);
+
+            if (safeWidth < MinimumSize.Width || safeHeight < MinimumSize.Height)
+            {
+                MinimumSize = new Size(
+                    Math.Min(MinimumSize.Width, workingArea.Width),
+                    Math.Min(MinimumSize.Height, workingArea.Height));
+            }
+
+            if (Width != safeWidth || Height != safeHeight)
+            {
+                Size = new Size(safeWidth, safeHeight);
+                CenterToParent();
+            }
+        }
+
+        public void BindDetail(ListingDetailModel detail)
+        {
+            _detail = detail;
+            _currentImageIndex = 0;
+            _isPhoneVisible = false;
+
+            if (_detail == null || _detail.Preview == null)
+            {
+                return;
+            }
+
+            ListingPreviewModel preview = _detail.Preview;
+
+            Text = string.Format(TrCulture, "Gaziden - {0} {1} (#{2})", preview.Brand, preview.Model, preview.Id);
+            lblListingTitle.Text = FormatText(preview.Title);
+
+            string subtitle = string.Format(
+                TrCulture,
+                "{0} • {1}{2}",
+                FormatText(preview.Brand),
+                FormatText(preview.Model),
+                string.IsNullOrWhiteSpace(_detail.TrimLevel) ? string.Empty : " • " + _detail.TrimLevel);
+            lblVehicleSubtitle.Text = subtitle;
+
+            lblLocation.Text = string.Format(
+                TrCulture,
+                "{0} / {1}",
+                FormatText(preview.City),
+                FormatText(_detail.District));
+
+            lblListingId.Text = string.Format(TrCulture, "İlan No: #{0}", preview.Id);
+            lblListingDate.Text = string.Format(
+                TrCulture,
+                "İlan Tarihi: {0}",
+                preview.ListingDate.ToString("dd.MM.yyyy", TrCulture));
+
+            lblPrice.Text = string.Format(TrCulture, "{0:N0} TL", preview.Price);
+
+            PopulateQuickInfoTable(preview);
+            PopulateSellerSection();
+            PopulateSpecificationsTable(preview);
+            txtDescription.Text = string.IsNullOrWhiteSpace(_detail.Description)
+                ? "Bu ilan için açıklama girilmemiştir."
+                : _detail.Description;
+
+            BuildGalleryThumbnails();
+            UpdateGalleryDisplay();
+            UpdateFavoriteButtonState();
+        }
+
+        private void PopulateQuickInfoTable(ListingPreviewModel preview)
+        {
+            tlpQuickInfo.SuspendLayout();
+            try
+            {
+                tlpQuickInfo.Controls.Clear();
+                tlpQuickInfo.RowStyles.Clear();
+
+                List<KeyValuePair<string, string>> rows = new List<KeyValuePair<string, string>>
+                {
+                    new KeyValuePair<string, string>("İlan No", "#" + preview.Id.ToString(TrCulture)),
+                    new KeyValuePair<string, string>("İlan Tarihi", preview.ListingDate.ToString("dd.MM.yyyy", TrCulture)),
+                    new KeyValuePair<string, string>("Marka", FormatText(preview.Brand)),
+                    new KeyValuePair<string, string>("Model", FormatText(preview.Model)),
+                    new KeyValuePair<string, string>("Seri / Paket", FormatText(_detail.TrimLevel)),
+                    new KeyValuePair<string, string>("Model Yılı", preview.ModelYear.ToString(TrCulture)),
+                    new KeyValuePair<string, string>("Kilometre", string.Format(TrCulture, "{0:N0} km", preview.Mileage)),
+                    new KeyValuePair<string, string>("Yakıt Tipi", FormatText(preview.FuelType)),
+                    new KeyValuePair<string, string>("Vites Tipi", FormatText(preview.Transmission)),
+                    new KeyValuePair<string, string>("Kasa Tipi", FormatText(_detail.BodyType)),
+                    new KeyValuePair<string, string>("Araç Durumu", FormatText(_detail.VehicleCondition)),
+                    new KeyValuePair<string, string>("Renk", FormatText(_detail.Color)),
+                    new KeyValuePair<string, string>("Şehir", FormatText(preview.City)),
+                    new KeyValuePair<string, string>("İlçe", FormatText(_detail.District))
+                };
+
+                tlpQuickInfo.RowCount = rows.Count;
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    tlpQuickInfo.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+                    Label lblKey = new Label();
+                    lblKey.Text = rows[i].Key;
+                    lblKey.AutoSize = true;
+                    lblKey.Dock = DockStyle.Fill;
+                    lblKey.Font = new Font(AppTheme.FontFamily, 8.75F, FontStyle.Regular);
+                    lblKey.ForeColor = AppTheme.TextSecondary;
+                    lblKey.Padding = new Padding(0, 4, 6, 4);
+                    lblKey.UseMnemonic = false;
+
+                    Label lblVal = new Label();
+                    lblVal.Text = rows[i].Value;
+                    lblVal.AutoSize = true;
+                    lblVal.Dock = DockStyle.Fill;
+                    lblVal.Font = new Font(AppTheme.FontFamilySemibold, 8.75F, FontStyle.Bold);
+                    lblVal.ForeColor = AppTheme.TextPrimary;
+                    lblVal.TextAlign = ContentAlignment.MiddleRight;
+                    lblVal.Padding = new Padding(6, 4, 0, 4);
+                    lblVal.UseMnemonic = false;
+
+                    tlpQuickInfo.Controls.Add(lblKey, 0, i);
+                    tlpQuickInfo.Controls.Add(lblVal, 1, i);
+                }
+            }
+            finally
+            {
+                tlpQuickInfo.ResumeLayout(true);
+            }
+        }
+
+        private void PopulateSellerSection()
+        {
+            lblSellerName.Text = FormatText(_detail.SellerName);
+            lblSellerType.Text = string.IsNullOrWhiteSpace(_detail.SellerType)
+                ? "Bireysel Satıcı"
+                : _detail.SellerType;
+
+            lblMembershipDate.Text = _detail.SellerMembershipDate.HasValue
+                ? string.Format(TrCulture, "Üyelik Tarihi: {0}", _detail.SellerMembershipDate.Value.ToString("dd.MM.yyyy", TrCulture))
+                : "Üyelik Tarihi: " + UnspecifiedText;
+
+            UpdatePhoneDisplay();
+        }
+
+        private void UpdatePhoneDisplay()
+        {
+            if (_isPhoneVisible)
+            {
+                lblSellerPhone.Text = FormatText(_detail != null ? _detail.SellerPhone : null);
+                btnShowPhone.Text = "Telefonu Gizle";
+            }
+            else
+            {
+                lblSellerPhone.Text = MaskedPhoneText;
+                btnShowPhone.Text = "Telefonu Göster";
+            }
+        }
+
+        private void PopulateSpecificationsTable(ListingPreviewModel preview)
+        {
+            tlpSpecifications.SuspendLayout();
+            try
+            {
+                tlpSpecifications.Controls.Clear();
+                tlpSpecifications.RowStyles.Clear();
+                tlpSpecifications.RowCount = 1;
+                tlpSpecifications.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+                List<KeyValuePair<string, string>> generalItems = new List<KeyValuePair<string, string>>
+                {
+                    new KeyValuePair<string, string>("Marka", FormatText(preview.Brand)),
+                    new KeyValuePair<string, string>("Model", FormatText(preview.Model)),
+                    new KeyValuePair<string, string>("Seri / Paket", FormatText(_detail.TrimLevel)),
+                    new KeyValuePair<string, string>("Model Yılı", preview.ModelYear.ToString(TrCulture)),
+                    new KeyValuePair<string, string>("Kilometre", string.Format(TrCulture, "{0:N0} km", preview.Mileage)),
+                    new KeyValuePair<string, string>("Kasa Tipi", FormatText(_detail.BodyType)),
+                    new KeyValuePair<string, string>("Renk", FormatText(_detail.Color)),
+                    new KeyValuePair<string, string>("Araç Durumu", FormatText(_detail.VehicleCondition))
+                };
+
+                List<KeyValuePair<string, string>> performanceItems = new List<KeyValuePair<string, string>>
+                {
+                    new KeyValuePair<string, string>("Yakıt Tipi", FormatText(preview.FuelType)),
+                    new KeyValuePair<string, string>("Motor Hacmi", _detail.EngineDisplacementCc.HasValue ? string.Format(TrCulture, "{0:N0} cc", _detail.EngineDisplacementCc.Value) : UnspecifiedText),
+                    new KeyValuePair<string, string>("Motor Gücü", _detail.EnginePowerHp.HasValue ? string.Format(TrCulture, "{0} HP", _detail.EnginePowerHp.Value) : UnspecifiedText),
+                    new KeyValuePair<string, string>("Vites Tipi", FormatText(preview.Transmission)),
+                    new KeyValuePair<string, string>("Çekiş Tipi", FormatText(_detail.DriveType))
+                };
+
+                List<KeyValuePair<string, string>> conditionItems = new List<KeyValuePair<string, string>>
+                {
+                    new KeyValuePair<string, string>("Ağır Hasar Kaydı", FormatNullableBool(_detail.HasHeavyDamageRecord)),
+                    new KeyValuePair<string, string>("Takas", FormatNullableBool(_detail.IsExchangeAvailable)),
+                    new KeyValuePair<string, string>("Garanti", FormatNullableBool(_detail.HasWarranty))
+                };
+
+                tlpSpecifications.Controls.Add(CreateSpecGroupPanel("Genel Bilgiler", generalItems), 0, 0);
+                tlpSpecifications.Controls.Add(CreateSpecGroupPanel("Motor ve Performans", performanceItems), 1, 0);
+                tlpSpecifications.Controls.Add(CreateSpecGroupPanel("Araç Durumu", conditionItems), 2, 0);
+            }
+            finally
+            {
+                tlpSpecifications.ResumeLayout(true);
+            }
+        }
+
+        private Panel CreateSpecGroupPanel(string groupTitle, List<KeyValuePair<string, string>> items)
+        {
+            Panel groupPanel = new Panel();
+            groupPanel.AutoSize = true;
+            groupPanel.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            groupPanel.BackColor = AppTheme.Background;
+            groupPanel.Dock = DockStyle.Fill;
+            groupPanel.Margin = new Padding(0, 0, 12, 0);
+            groupPanel.Padding = new Padding(14, 12, 14, 12);
+
+            TableLayoutPanel table = new TableLayoutPanel();
+            table.AutoSize = true;
+            table.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            table.ColumnCount = 2;
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48F));
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52F));
+            table.Dock = DockStyle.Top;
+            table.RowCount = items.Count;
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+                Label lblK = new Label();
+                lblK.Text = items[i].Key;
+                lblK.AutoSize = true;
+                lblK.Dock = DockStyle.Fill;
+                lblK.Font = new Font(AppTheme.FontFamily, 8.75F, FontStyle.Regular);
+                lblK.ForeColor = AppTheme.TextSecondary;
+                lblK.Padding = new Padding(0, 4, 4, 4);
+                lblK.UseMnemonic = false;
+
+                Label lblV = new Label();
+                lblV.Text = items[i].Value;
+                lblV.AutoSize = true;
+                lblV.Dock = DockStyle.Fill;
+                lblV.Font = new Font(AppTheme.FontFamilySemibold, 8.75F, FontStyle.Bold);
+                lblV.ForeColor = AppTheme.TextPrimary;
+                lblV.TextAlign = ContentAlignment.MiddleRight;
+                lblV.Padding = new Padding(4, 4, 0, 4);
+                lblV.UseMnemonic = false;
+
+                table.Controls.Add(lblK, 0, i);
+                table.Controls.Add(lblV, 1, i);
+            }
+
+            Label header = new Label();
+            header.Text = groupTitle;
+            header.AutoSize = true;
+            header.Dock = DockStyle.Top;
+            header.Font = new Font(AppTheme.FontFamilySemibold, 9.75F, FontStyle.Bold);
+            header.ForeColor = AppTheme.Dark;
+            header.Padding = new Padding(0, 0, 0, 8);
+
+            groupPanel.Controls.Add(table);
+            groupPanel.Controls.Add(header);
+            return groupPanel;
+        }
+
+        private void BuildGalleryThumbnails()
+        {
+            flpThumbnails.SuspendLayout();
+            try
+            {
+                ClearThumbnails();
+
+                if (_detail == null || _detail.GalleryImages == null || _detail.GalleryImages.Count == 0)
+                {
+                    return;
+                }
+
+                for (int i = 0; i < _detail.GalleryImages.Count; i++)
+                {
+                    int index = i;
+                    Panel thumb = new Panel();
+                    thumb.Size = new Size(124, 72);
+                    thumb.Margin = new Padding(0, 0, 10, 0);
+                    thumb.Cursor = Cursors.Hand;
+                    thumb.Tag = index;
+                    thumb.Click += Thumbnail_Click;
+                    thumb.Paint += Thumbnail_Paint;
+                    BrandVisualHelper.EnableDoubleBuffering(thumb);
+                    flpThumbnails.Controls.Add(thumb);
+                }
+            }
+            finally
+            {
+                flpThumbnails.ResumeLayout(true);
+            }
+        }
+
+        private void ClearThumbnails()
+        {
+            if (flpThumbnails == null)
+            {
+                return;
+            }
+
+            while (flpThumbnails.Controls.Count > 0)
+            {
+                Control ctrl = flpThumbnails.Controls[0];
+                flpThumbnails.Controls.RemoveAt(0);
+                ctrl.Click -= Thumbnail_Click;
+                ctrl.Paint -= Thumbnail_Paint;
+                ctrl.Dispose();
+            }
+        }
+
+        private void UpdateGalleryDisplay()
+        {
+            int count = (_detail != null && _detail.GalleryImages != null) ? _detail.GalleryImages.Count : 0;
+
+            if (count == 0)
+            {
+                _currentImageIndex = 0;
+                lblImageCounter.Text = "0 / 0";
+                btnPreviousImage.Enabled = false;
+                btnNextImage.Enabled = false;
+            }
+            else
+            {
+                if (_currentImageIndex < 0)
+                {
+                    _currentImageIndex = 0;
+                }
+                else if (_currentImageIndex >= count)
+                {
+                    _currentImageIndex = count - 1;
+                }
+
+                lblImageCounter.Text = string.Format(TrCulture, "{0} / {1}", _currentImageIndex + 1, count);
+                btnPreviousImage.Enabled = _currentImageIndex > 0;
+                btnNextImage.Enabled = _currentImageIndex < count - 1;
+            }
+
+            picMainVehicle.Invalidate();
+            foreach (Control ctrl in flpThumbnails.Controls)
+            {
+                ctrl.Invalidate();
+            }
+        }
+
+        public void SelectImage(int index)
+        {
+            int count = (_detail != null && _detail.GalleryImages != null) ? _detail.GalleryImages.Count : 0;
+            if (count == 0)
+            {
+                return;
+            }
+
+            if (index < 0 || index >= count)
+            {
+                return;
+            }
+
+            _currentImageIndex = index;
+            UpdateGalleryDisplay();
+        }
+
+        private void UpdateFavoriteButtonState()
+        {
+            bool isFavorite = _detail != null && _detail.Preview != null && _detail.Preview.IsFavorite;
+            btnFavorite.Text = isFavorite ? "Favorilerden Çıkar" : "Favoriye Ekle";
+            btnFavorite.BackColor = isFavorite ? AppTheme.Background : AppTheme.Surface;
+            btnFavorite.FlatAppearance.BorderColor = isFavorite ? AppTheme.Error : AppTheme.Border;
+            btnFavorite.Invalidate();
+        }
+
+        private static string FormatText(string value)
+        {
+            return string.IsNullOrWhiteSpace(value) ? UnspecifiedText : value.Trim();
+        }
+
+        private static string FormatNullableBool(bool? value)
+        {
+            if (!value.HasValue)
+            {
+                return UnspecifiedText;
+            }
+
+            return value.Value ? "Evet" : "Hayır";
+        }
+
+        private void BtnBack_Click(object sender, EventArgs e)
+        {
+            Close();
+        }
+
+        private void BtnPreviousImage_Click(object sender, EventArgs e)
+        {
+            SelectImage(_currentImageIndex - 1);
+        }
+
+        private void BtnNextImage_Click(object sender, EventArgs e)
+        {
+            SelectImage(_currentImageIndex + 1);
+        }
+
+        private void Thumbnail_Click(object sender, EventArgs e)
+        {
+            Control ctrl = sender as Control;
+            if (ctrl != null && ctrl.Tag is int)
+            {
+                SelectImage((int)ctrl.Tag);
+            }
+        }
+
+        private void BtnShowPhone_Click(object sender, EventArgs e)
+        {
+            _isPhoneVisible = !_isPhoneVisible;
+            UpdatePhoneDisplay();
+        }
+
+        private void BtnFavorite_Click(object sender, EventArgs e)
+        {
+            if (_detail == null || _detail.Preview == null)
+            {
+                return;
+            }
+
+            _detail.Preview.IsFavorite = !_detail.Preview.IsFavorite;
+            UpdateFavoriteButtonState();
+
+            EventHandler<int> handler = FavoriteStateChanged;
+            if (handler != null)
+            {
+                handler(this, _detail.Preview.Id);
+            }
+        }
+
+        private void BtnFavorite_Paint(object sender, PaintEventArgs e)
+        {
+            bool isFavorite = _detail != null && _detail.Preview != null && _detail.Preview.IsFavorite;
+            Rectangle heartRect = new Rectangle(10, (btnFavorite.Height - 20) / 2, 20, 20);
+            BrandVisualHelper.DrawHeartIcon(e.Graphics, heartRect, isFavorite);
+        }
+
+        private void PicMainVehicle_Paint(object sender, PaintEventArgs e)
+        {
+            int count = (_detail != null && _detail.GalleryImages != null) ? _detail.GalleryImages.Count : 0;
+            if (count == 0)
+            {
+                using (SolidBrush bg = new SolidBrush(AppTheme.Dark))
+                using (Font font = new Font(AppTheme.FontFamilySemibold, 11F, FontStyle.Bold))
+                using (SolidBrush fg = new SolidBrush(AppTheme.BrandSlogan))
+                using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                {
+                    e.Graphics.FillRectangle(bg, picMainVehicle.ClientRectangle);
+                    e.Graphics.DrawString("Bu ilan için görsel bulunmamaktadır.", font, fg, picMainVehicle.ClientRectangle, sf);
+                }
+                return;
+            }
+
+            ListingGalleryImageModel img = _detail.GalleryImages[_currentImageIndex];
+            string brand = _detail.Preview != null ? _detail.Preview.Brand : string.Empty;
+            string model = _detail.Preview != null ? _detail.Preview.Model : string.Empty;
+            int seed = _detail.Preview != null ? _detail.Preview.Id : 0;
+
+            BrandVisualHelper.DrawGalleryVehiclePerspective(
+                e.Graphics,
+                picMainVehicle.ClientSize,
+                brand,
+                model,
+                img.PerspectiveKey,
+                img.Caption,
+                seed,
+                isThumbnail: false);
+        }
+
+        private void Thumbnail_Paint(object sender, PaintEventArgs e)
+        {
+            Panel thumb = sender as Panel;
+            if (thumb == null || !(thumb.Tag is int) || _detail == null || _detail.GalleryImages == null)
+            {
+                return;
+            }
+
+            int idx = (int)thumb.Tag;
+            if (idx < 0 || idx >= _detail.GalleryImages.Count)
+            {
+                return;
+            }
+
+            ListingGalleryImageModel img = _detail.GalleryImages[idx];
+            string brand = _detail.Preview != null ? _detail.Preview.Brand : string.Empty;
+            string model = _detail.Preview != null ? _detail.Preview.Model : string.Empty;
+            int seed = _detail.Preview != null ? _detail.Preview.Id : 0;
+
+            BrandVisualHelper.DrawGalleryVehiclePerspective(
+                e.Graphics,
+                thumb.ClientSize,
+                brand,
+                model,
+                img.PerspectiveKey,
+                img.Caption,
+                seed,
+                isThumbnail: true);
+
+            bool isSelected = idx == _currentImageIndex;
+            Color borderColor = isSelected ? AppTheme.Primary : AppTheme.Border;
+            int thickness = isSelected ? 3 : 1;
+            using (Pen pen = new Pen(borderColor, thickness))
+            {
+                int offset = thickness / 2;
+                e.Graphics.DrawRectangle(
+                    pen,
+                    offset,
+                    offset,
+                    Math.Max(1, thumb.Width - thickness),
+                    Math.Max(1, thumb.Height - thickness));
+            }
+        }
+
+        private void PnlBrandIcon_Paint(object sender, PaintEventArgs e)
+        {
+            Rectangle iconRect = new Rectangle(2, (pnlBrandIcon.Height - 24) / 2, 30, 24);
+            BrandVisualHelper.DrawMiniCarIcon(e.Graphics, iconRect, AppTheme.Dark);
+        }
+
+        private void PnlSellerAvatar_Paint(object sender, PaintEventArgs e)
+        {
+            BrandVisualHelper.DrawRoundedCardBorder(e.Graphics, pnlSellerAvatar.Size, AppTheme.Border, 6, 1);
+            Rectangle iconRect = new Rectangle(10, 10, 22, 22);
+            BrandVisualHelper.DrawNavigationIcon(e.Graphics, iconRect, "profile", AppTheme.Dark);
+        }
+
+        private void CardPanel_Paint(object sender, PaintEventArgs e)
+        {
+            Panel panel = sender as Panel;
+            if (panel != null)
+            {
+                BrandVisualHelper.DrawRoundedCardBorder(e.Graphics, panel.Size, AppTheme.CardBorder, 6, 1);
+            }
+        }
+    }
+}

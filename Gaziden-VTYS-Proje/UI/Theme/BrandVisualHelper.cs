@@ -576,5 +576,305 @@ namespace Gaziden_VTYS_Proje.UI.Theme
                 }
             }
         }
+
+        public static void DrawGalleryVehiclePerspective(
+            Graphics g,
+            Size clientSize,
+            string brand,
+            string model,
+            string perspectiveKey,
+            string caption,
+            int variantSeed,
+            bool isThumbnail)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            int w = clientSize.Width;
+            int h = clientSize.Height;
+            if (w < 30 || h < 30)
+            {
+                return;
+            }
+
+            using (SolidBrush bgBrush = new SolidBrush(AppTheme.Dark))
+            {
+                g.FillRectangle(bgBrush, 0, 0, w, h);
+            }
+
+            using (SolidBrush glowBrush = new SolidBrush(Color.FromArgb(18, AppTheme.Primary)))
+            {
+                g.FillEllipse(glowBrush, w - (w * 0.42f), -(h * 0.25f), w * 0.55f, w * 0.55f);
+            }
+
+            string key = (perspectiveKey ?? "side").ToLowerInvariant();
+            if (key == "side")
+            {
+                DrawVehicleThumbnail(g, clientSize, isThumbnail ? string.Empty : brand, model, variantSeed);
+            }
+            else if (key == "front")
+            {
+                DrawFrontPerspective(g, clientSize);
+            }
+            else if (key == "rear")
+            {
+                DrawRearPerspective(g, clientSize);
+            }
+            else if (key == "interior")
+            {
+                DrawInteriorPerspective(g, clientSize);
+            }
+            else
+            {
+                DrawVehicleThumbnail(g, clientSize, isThumbnail ? string.Empty : brand, model, variantSeed);
+            }
+
+            if (!isThumbnail)
+            {
+                string titleText = string.Format("{0} {1}", brand ?? string.Empty, model ?? string.Empty).Trim();
+                if (!string.IsNullOrEmpty(titleText))
+                {
+                    using (Font brandFont = new Font(AppTheme.FontFamilySemibold, 9.5F, FontStyle.Bold))
+                    using (SolidBrush brandBrush = new SolidBrush(AppTheme.Primary))
+                    {
+                        g.DrawString(titleText.ToUpperInvariant(), brandFont, brandBrush, new PointF(16f, 14f));
+                    }
+                }
+
+                string badgeText = string.IsNullOrWhiteSpace(caption) ? "Temsili Görsel" : caption;
+                using (Font captionFont = new Font(AppTheme.FontFamily, 8.5F, FontStyle.Regular))
+                using (SolidBrush pillBrush = new SolidBrush(Color.FromArgb(170, 17, 24, 39)))
+                using (SolidBrush textBrush = new SolidBrush(AppTheme.BrandSlogan))
+                {
+                    SizeF textSize = g.MeasureString(badgeText, captionFont);
+                    RectangleF pillRect = new RectangleF(14f, h - textSize.Height - 16f, textSize.Width + 16f, textSize.Height + 6f);
+                    g.FillRectangle(pillBrush, pillRect);
+                    g.DrawString(badgeText, captionFont, textBrush, new PointF(pillRect.X + 8f, pillRect.Y + 3f));
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(caption))
+            {
+                string shortCaption = caption.Split(' ')[0];
+                using (Font thumbFont = new Font(AppTheme.FontFamily, 7.25F, FontStyle.Regular))
+                using (SolidBrush textBrush = new SolidBrush(AppTheme.BrandSlogan))
+                {
+                    g.DrawString(shortCaption, thumbFont, textBrush, new PointF(6f, h - 16f));
+                }
+            }
+        }
+
+        private static void DrawFrontPerspective(Graphics g, Size clientSize)
+        {
+            const float cw = 320f;
+            const float ch = 180f;
+            float scale = Math.Min((clientSize.Width - 24f) / cw, (clientSize.Height - 24f) / ch);
+            float ox = (clientSize.Width - (cw * scale)) / 2f;
+            float oy = (clientSize.Height - (ch * scale)) / 2f;
+
+            GraphicsState state = g.Save();
+            g.TranslateTransform(ox, oy);
+            g.ScaleTransform(scale, scale);
+
+            using (Pen roadPen = new Pen(Color.FromArgb(80, AppTheme.Border), 2f))
+            {
+                g.DrawLine(roadPen, 24f, 152f, 296f, 152f);
+            }
+
+            using (GraphicsPath carPath = new GraphicsPath())
+            {
+                carPath.AddPolygon(new[]
+                {
+                    new PointF(64f, 134f),
+                    new PointF(64f, 96f),
+                    new PointF(84f, 78f),
+                    new PointF(104f, 46f),
+                    new PointF(216f, 46f),
+                    new PointF(236f, 78f),
+                    new PointF(256f, 96f),
+                    new PointF(256f, 134f)
+                });
+
+                using (SolidBrush fill = new SolidBrush(AppTheme.VehicleBodyFill))
+                using (Pen outline = new Pen(AppTheme.Background, 2.8f))
+                {
+                    outline.LineJoin = LineJoin.Round;
+                    g.FillPath(fill, carPath);
+                    g.DrawPath(outline, carPath);
+                }
+            }
+
+            // Ön cam
+            using (GraphicsPath glass = new GraphicsPath())
+            {
+                glass.AddPolygon(new[]
+                {
+                    new PointF(96f, 78f),
+                    new PointF(112f, 54f),
+                    new PointF(208f, 54f),
+                    new PointF(224f, 78f)
+                });
+                using (SolidBrush glassFill = new SolidBrush(Color.FromArgb(40, AppTheme.Primary)))
+                using (Pen glassPen = new Pen(AppTheme.Primary, 1.8f))
+                {
+                    g.FillPath(glassFill, glass);
+                    g.DrawPath(glassPen, glass);
+                }
+            }
+
+            // Ön ızgara ve farlar
+            using (Pen grillePen = new Pen(AppTheme.Border, 2f))
+            {
+                g.DrawRectangle(grillePen, 128f, 98f, 64f, 20f);
+                g.DrawLine(grillePen, 128f, 108f, 192f, 108f);
+            }
+
+            using (SolidBrush lightBrush = new SolidBrush(AppTheme.Primary))
+            {
+                g.FillRectangle(lightBrush, 74f, 98f, 34f, 12f);
+                g.FillRectangle(lightBrush, 212f, 98f, 34f, 12f);
+            }
+
+            // Tekerlek altları
+            using (SolidBrush tireBrush = new SolidBrush(AppTheme.Dark))
+            using (Pen tirePen = new Pen(AppTheme.Background, 2.2f))
+            {
+                g.FillRectangle(tireBrush, 72f, 134f, 32f, 16f);
+                g.DrawRectangle(tirePen, 72f, 134f, 32f, 16f);
+                g.FillRectangle(tireBrush, 216f, 134f, 32f, 16f);
+                g.DrawRectangle(tirePen, 216f, 134f, 32f, 16f);
+            }
+
+            g.Restore(state);
+        }
+
+        private static void DrawRearPerspective(Graphics g, Size clientSize)
+        {
+            const float cw = 320f;
+            const float ch = 180f;
+            float scale = Math.Min((clientSize.Width - 24f) / cw, (clientSize.Height - 24f) / ch);
+            float ox = (clientSize.Width - (cw * scale)) / 2f;
+            float oy = (clientSize.Height - (ch * scale)) / 2f;
+
+            GraphicsState state = g.Save();
+            g.TranslateTransform(ox, oy);
+            g.ScaleTransform(scale, scale);
+
+            using (Pen roadPen = new Pen(Color.FromArgb(80, AppTheme.Border), 2f))
+            {
+                g.DrawLine(roadPen, 24f, 152f, 296f, 152f);
+            }
+
+            using (GraphicsPath carPath = new GraphicsPath())
+            {
+                carPath.AddPolygon(new[]
+                {
+                    new PointF(66f, 134f),
+                    new PointF(66f, 92f),
+                    new PointF(88f, 78f),
+                    new PointF(108f, 48f),
+                    new PointF(212f, 48f),
+                    new PointF(232f, 78f),
+                    new PointF(254f, 92f),
+                    new PointF(254f, 134f)
+                });
+
+                using (SolidBrush fill = new SolidBrush(AppTheme.VehicleBodyFill))
+                using (Pen outline = new Pen(AppTheme.Background, 2.8f))
+                {
+                    outline.LineJoin = LineJoin.Round;
+                    g.FillPath(fill, carPath);
+                    g.DrawPath(outline, carPath);
+                }
+            }
+
+            // Arka cam
+            using (GraphicsPath rearGlass = new GraphicsPath())
+            {
+                rearGlass.AddPolygon(new[]
+                {
+                    new PointF(100f, 78f),
+                    new PointF(114f, 56f),
+                    new PointF(206f, 56f),
+                    new PointF(220f, 78f)
+                });
+                using (SolidBrush glassFill = new SolidBrush(Color.FromArgb(30, AppTheme.Background)))
+                using (Pen glassPen = new Pen(AppTheme.Border, 1.8f))
+                {
+                    g.FillPath(glassFill, rearGlass);
+                    g.DrawPath(glassPen, rearGlass);
+                }
+            }
+
+            // Stop lambaları ve plaka alanı
+            using (SolidBrush tailBrush = new SolidBrush(AppTheme.Error))
+            {
+                g.FillRectangle(tailBrush, 74f, 94f, 44f, 12f);
+                g.FillRectangle(tailBrush, 202f, 94f, 44f, 12f);
+            }
+
+            using (Pen platePen = new Pen(AppTheme.Primary, 1.8f))
+            {
+                g.DrawRectangle(platePen, 132f, 102f, 56f, 18f);
+            }
+
+            using (SolidBrush tireBrush = new SolidBrush(AppTheme.Dark))
+            using (Pen tirePen = new Pen(AppTheme.Background, 2.2f))
+            {
+                g.FillRectangle(tireBrush, 74f, 134f, 32f, 16f);
+                g.DrawRectangle(tirePen, 74f, 134f, 32f, 16f);
+                g.FillRectangle(tireBrush, 214f, 134f, 32f, 16f);
+                g.DrawRectangle(tirePen, 214f, 134f, 32f, 16f);
+            }
+
+            g.Restore(state);
+        }
+
+        private static void DrawInteriorPerspective(Graphics g, Size clientSize)
+        {
+            const float cw = 320f;
+            const float ch = 180f;
+            float scale = Math.Min((clientSize.Width - 24f) / cw, (clientSize.Height - 24f) / ch);
+            float ox = (clientSize.Width - (cw * scale)) / 2f;
+            float oy = (clientSize.Height - (ch * scale)) / 2f;
+
+            GraphicsState state = g.Save();
+            g.TranslateTransform(ox, oy);
+            g.ScaleTransform(scale, scale);
+
+            // Gösterge paneli üst hattı
+            using (Pen dashPen = new Pen(AppTheme.Background, 2.6f))
+            {
+                g.DrawBezier(dashPen, 24f, 118f, 90f, 68f, 230f, 68f, 296f, 118f);
+                g.DrawLine(dashPen, 24f, 148f, 296f, 148f);
+            }
+
+            // Direksiyon simidi (sol)
+            using (Pen wheelPen = new Pen(AppTheme.Background, 3.2f))
+            {
+                g.DrawEllipse(wheelPen, 68f, 84f, 68f, 68f);
+                g.DrawLine(wheelPen, 74f, 118f, 130f, 118f);
+                g.DrawLine(wheelPen, 102f, 118f, 102f, 150f);
+            }
+
+            using (SolidBrush hubBrush = new SolidBrush(AppTheme.Primary))
+            {
+                g.FillEllipse(hubBrush, 94f, 110f, 16f, 16f);
+            }
+
+            // Multimedya ekranı (orta)
+            using (SolidBrush screenFill = new SolidBrush(AppTheme.VehicleBodyFill))
+            using (Pen screenBorder = new Pen(AppTheme.Primary, 2.2f))
+            {
+                g.FillRectangle(screenFill, 168f, 84f, 76f, 44f);
+                g.DrawRectangle(screenBorder, 168f, 84f, 76f, 44f);
+            }
+
+            using (Pen uiLinePen = new Pen(Color.FromArgb(140, AppTheme.Primary), 2f))
+            {
+                g.DrawLine(uiLinePen, 180f, 98f, 232f, 98f);
+                g.DrawLine(uiLinePen, 180f, 110f, 218f, 110f);
+            }
+
+            g.Restore(state);
+        }
     }
 }

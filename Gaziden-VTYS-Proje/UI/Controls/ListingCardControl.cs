@@ -75,6 +75,11 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             btnFavorite.Invalidate();
         }
 
+        public void RefreshFavoriteVisual()
+        {
+            btnFavorite.Invalidate();
+        }
+
         private void WireInteractiveControls(Control parent)
         {
             foreach (Control child in parent.Controls)

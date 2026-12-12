@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Globalization;
 using System.Windows.Forms;
+using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.UI.Controls;
 using Gaziden_VTYS_Proje.UI.Theme;
@@ -19,6 +20,7 @@ namespace Gaziden_VTYS_Proje
         private HomeControl _homeControl;
         private UserControl _activeControl;
         private Button _activeNavButton;
+        private bool _isDetailOpen;
 
         public MainForm()
             : this(isPreviewMode: true)
@@ -247,16 +249,60 @@ namespace Gaziden_VTYS_Proje
                 return;
             }
 
-            string message = string.Format(
-                TrCulture,
-                "İlan No: #{0}\r\nAraç: {1} {2} ({3})\r\nFiyat: {4:N0} TL\r\n\r\nİlan detay ekranı sonraki geliştirme aşamasında eklenecektir.",
-                listing.Id,
-                listing.Brand,
-                listing.Model,
-                listing.ModelYear,
-                listing.Price);
+            OpenListingDetail(listing);
+        }
 
-            MessageBox.Show(message, "Gaziden - İlan Önizleme", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        public void OpenListingDetailById(int listingId, ListingPreviewModel previewOverride = null)
+        {
+            if (_isDetailOpen)
+            {
+                return;
+            }
+
+            ListingDetailModel detail = MockListingDataProvider.GetDetailById(listingId, previewOverride);
+            if (detail == null)
+            {
+                MessageBox.Show(
+                    "Seçilen ilan bulunamadı veya artık mevcut değil.",
+                    "Gaziden",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+
+            _isDetailOpen = true;
+            try
+            {
+                using (ListingDetailForm detailForm = new ListingDetailForm(detail))
+                {
+                    EventHandler<int> favHandler = (s, changedId) =>
+                    {
+                        if (_homeControl != null && !_homeControl.IsDisposed)
+                        {
+                            _homeControl.RefreshListingFavoriteVisual(changedId);
+                        }
+                    };
+
+                    detailForm.FavoriteStateChanged += favHandler;
+                    try
+                    {
+                        detailForm.ShowDialog(this);
+                    }
+                    finally
+                    {
+                        detailForm.FavoriteStateChanged -= favHandler;
+                    }
+                }
+            }
+            finally
+            {
+                _isDetailOpen = false;
+            }
+        }
+
+        private void OpenListingDetail(ListingPreviewModel listing)
+        {
+            OpenListingDetailById(listing.Id, listing);
         }
 
         private void ShowPlannedFeatureInfo(string screenName)
