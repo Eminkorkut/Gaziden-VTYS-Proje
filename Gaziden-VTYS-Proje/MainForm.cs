@@ -15,12 +15,19 @@ namespace Gaziden_VTYS_Proje
         private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
 
         private readonly bool _isPreviewMode;
+        private readonly InMemoryListingStore _listingStore = new InMemoryListingStore();
         private readonly Font _navFontActive = new Font(AppTheme.FontFamilySemibold, 10F, FontStyle.Bold);
         private readonly Font _navFontRegular = new Font(AppTheme.FontFamily, 10F, FontStyle.Regular);
         private HomeControl _homeControl;
         private UserControl _activeControl;
         private Button _activeNavButton;
         private bool _isDetailOpen;
+        private bool _isCreateOpen;
+
+        public InMemoryListingStore ListingStore
+        {
+            get { return _listingStore; }
+        }
 
         public MainForm()
             : this(isPreviewMode: true)
@@ -144,6 +151,7 @@ namespace Gaziden_VTYS_Proje
             {
                 _homeControl = new HomeControl();
                 _homeControl.Dock = DockStyle.Fill;
+                _homeControl.SetListingStore(_listingStore);
                 _homeControl.ListingSelected += HomeControl_ListingSelected;
                 _homeControl.SearchResetRequested += HomeControl_SearchResetRequested;
             }
@@ -223,6 +231,7 @@ namespace Gaziden_VTYS_Proje
 
             _navFontActive.Dispose();
             _navFontRegular.Dispose();
+            _listingStore.Dispose();
         }
 
         private void ExecuteGlobalSearch()
@@ -259,7 +268,7 @@ namespace Gaziden_VTYS_Proje
                 return;
             }
 
-            ListingDetailModel detail = MockListingDataProvider.GetDetailById(listingId, previewOverride);
+            ListingDetailModel detail = _listingStore.GetDetailById(listingId);
             if (detail == null)
             {
                 MessageBox.Show(
@@ -335,7 +344,37 @@ namespace Gaziden_VTYS_Proje
 
         private void BtnCreateListing_Click(object sender, EventArgs e)
         {
-            ShowPlannedFeatureInfo("İlan Ver");
+            OpenCreateListingForm();
+        }
+
+        public void OpenCreateListingForm()
+        {
+            if (_isCreateOpen || _isDetailOpen)
+            {
+                return;
+            }
+
+            _isCreateOpen = true;
+            try
+            {
+                using (CreateListingForm createForm = new CreateListingForm(_listingStore))
+                {
+                    if (createForm.ShowDialog(this) == DialogResult.OK &&
+                        createForm.PublishedListing != null &&
+                        createForm.PublishedListing.Preview != null)
+                    {
+                        NavigateToHome();
+                        if (_homeControl != null && !_homeControl.IsDisposed)
+                        {
+                            _homeControl.RefreshFromStore(createForm.PublishedListing.Preview.Id);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                _isCreateOpen = false;
+            }
         }
 
         private void BtnAccount_Click(object sender, EventArgs e)

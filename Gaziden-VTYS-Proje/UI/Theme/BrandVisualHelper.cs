@@ -876,5 +876,37 @@ namespace Gaziden_VTYS_Proje.UI.Theme
 
             g.Restore(state);
         }
+
+        public static void DrawAspectFitImage(Graphics g, Rectangle bounds, Image image)
+        {
+            if (bounds.Width <= 0 || bounds.Height <= 0)
+            {
+                return;
+            }
+
+            using (SolidBrush bgBrush = new SolidBrush(AppTheme.Dark))
+            {
+                g.FillRectangle(bgBrush, bounds);
+            }
+
+            if (image == null || image.Width <= 0 || image.Height <= 0)
+            {
+                return;
+            }
+
+            float ratioX = (float)bounds.Width / image.Width;
+            float ratioY = (float)bounds.Height / image.Height;
+            float ratio = Math.Min(ratioX, ratioY);
+
+            int destW = Math.Max(1, (int)Math.Round(image.Width * ratio));
+            int destH = Math.Max(1, (int)Math.Round(image.Height * ratio));
+            int destX = bounds.X + ((bounds.Width - destW) / 2);
+            int destY = bounds.Y + ((bounds.Height - destH) / 2);
+
+            InterpolationMode prevMode = g.InterpolationMode;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(image, new Rectangle(destX, destY, destW, destH));
+            g.InterpolationMode = prevMode;
+        }
     }
 }

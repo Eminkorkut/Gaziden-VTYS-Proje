@@ -13,9 +13,24 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private ListingPreviewModel _listing;
         private bool _isHovered;
+        private bool _isPreviewOnly;
 
         public event EventHandler<int> ListingClicked;
         public event EventHandler<int> FavoriteToggled;
+
+        public bool IsPreviewOnly
+        {
+            get { return _isPreviewOnly; }
+            set
+            {
+                _isPreviewOnly = value;
+                btnFavorite.Enabled = !value;
+                btnFavorite.Visible = !value;
+                Cursor = value ? Cursors.Default : Cursors.Hand;
+                picVehicle.Cursor = value ? Cursors.Default : Cursors.Hand;
+                pnlBody.Cursor = value ? Cursors.Default : Cursors.Hand;
+            }
+        }
 
         public int ListingId
         {
@@ -106,7 +121,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private void CardArea_Click(object sender, EventArgs e)
         {
-            if (_listing == null)
+            if (_isPreviewOnly || _listing == null)
             {
                 return;
             }
@@ -139,7 +154,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private void BtnFavorite_Click(object sender, EventArgs e)
         {
-            if (_listing == null)
+            if (_isPreviewOnly || _listing == null)
             {
                 return;
             }
@@ -162,6 +177,12 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private void PicVehicle_Paint(object sender, PaintEventArgs e)
         {
+            if (_listing != null && _listing.CoverImage != null)
+            {
+                BrandVisualHelper.DrawAspectFitImage(e.Graphics, picVehicle.ClientRectangle, _listing.CoverImage);
+                return;
+            }
+
             string brand = _listing != null ? _listing.Brand : "Gaziden";
             string model = _listing != null ? _listing.Model : string.Empty;
             int seed = _listing != null ? _listing.Id : 0;

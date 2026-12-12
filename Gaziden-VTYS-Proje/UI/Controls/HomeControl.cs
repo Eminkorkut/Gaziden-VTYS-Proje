@@ -16,6 +16,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
         private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
 
         private readonly List<ListingPreviewModel> _allListings = new List<ListingPreviewModel>();
+        private InMemoryListingStore _listingStore;
         private string _searchQuery = string.Empty;
         private bool _isInitializing;
         private bool _dataLoaded;
@@ -77,11 +78,92 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             }
         }
 
+        public void SetListingStore(InMemoryListingStore store)
+        {
+            _listingStore = store;
+            if (_dataLoaded)
+            {
+                RefreshFromStore(null);
+            }
+        }
+
         public void EnsureDataLoaded()
         {
             if (!_dataLoaded)
             {
                 InitializeListingsData();
+            }
+        }
+
+        public void RefreshFromStore(int? newlyAddedListingId = null)
+        {
+            if (_listingStore == null)
+            {
+                return;
+            }
+
+            if (!_dataLoaded)
+            {
+                InitializeListingsData();
+                return;
+            }
+
+            string prevBrand = cmbBrand.SelectedItem as string;
+            string prevModel = cmbModel.SelectedItem as string;
+            string prevMinYear = cmbMinYear.SelectedItem as string;
+            string prevMaxYear = cmbMaxYear.SelectedItem as string;
+            string prevFuel = cmbFuelType.SelectedItem as string;
+            string prevTrans = cmbTransmission.SelectedItem as string;
+            string prevCity = cmbCity.SelectedItem as string;
+
+            _isInitializing = true;
+            try
+            {
+                _allListings.Clear();
+                _allListings.AddRange(_listingStore.GetAllPreviews());
+
+                PopulateFilterOptions(preservePrices: true);
+                RestoreComboSelection(cmbBrand, prevBrand);
+                UpdateModelFilterOptions(cmbBrand.SelectedItem as string);
+                RestoreComboSelection(cmbModel, prevModel);
+                RestoreComboSelection(cmbMinYear, prevMinYear);
+                RestoreComboSelection(cmbMaxYear, prevMaxYear);
+                RestoreComboSelection(cmbFuelType, prevFuel);
+                RestoreComboSelection(cmbTransmission, prevTrans);
+                RestoreComboSelection(cmbCity, prevCity);
+            }
+            finally
+            {
+                _isInitializing = false;
+            }
+
+            ApplyFiltersAndSort();
+
+            if (newlyAddedListingId.HasValue)
+            {
+                bool isVisible = flpListings.Controls
+                    .OfType<ListingCardControl>()
+                    .Any(c => c.ListingId == newlyAddedListingId.Value);
+
+                if (!isVisible)
+                {
+                    lblFilterError.ForeColor = AppTheme.Dark;
+                    lblFilterError.Text = "Yeni ilanınız eklendi; ancak aktif filtreler veya arama nedeniyle şu an listede gizleniyor.";
+                }
+            }
+        }
+
+        private static void RestoreComboSelection(ComboBox combo, string previousValue)
+        {
+            if (string.IsNullOrEmpty(previousValue))
+            {
+                return;
+            }
+
+            int idx = combo.Items.IndexOf(previousValue);
+            if (idx >= 0)
+            {
+                combo.SelectedIndex = idx;
             }
         }
 
@@ -96,9 +178,16 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             try
             {
                 _allListings.Clear();
-                _allListings.AddRange(MockListingDataProvider.GetSampleListings());
+                if (_listingStore != null)
+                {
+                    _allListings.AddRange(_listingStore.GetAllPreviews());
+                }
+                else
+                {
+                    _allListings.AddRange(MockListingDataProvider.GetSampleListings());
+                }
 
-                PopulateFilterOptions();
+                PopulateFilterOptions(preservePrices: false);
                 PopulateSortOptions();
                 _dataLoaded = true;
             }
@@ -110,7 +199,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             ApplyFiltersAndSort();
         }
 
-        private void PopulateFilterOptions()
+        private void PopulateFilterOptions(bool preservePrices)
         {
             StringComparer trComparer = StringComparer.Create(TrCulture, true);
 
@@ -143,8 +232,11 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             PopulateDistinctCombo(cmbTransmission, _allListings.Select(x => x.Transmission), trComparer);
             PopulateDistinctCombo(cmbCity, _allListings.Select(x => x.City), trComparer);
 
-            nudMinPrice.Value = 0;
-            nudMaxPrice.Value = 0;
+            if (!preservePrices)
+            {
+                nudMinPrice.Value = 0;
+                nudMaxPrice.Value = 0;
+            }
         }
 
         private static void PopulateDistinctCombo(ComboBox combo, IEnumerable<string> values, StringComparer comparer)
@@ -273,6 +365,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
         public bool ApplyFiltersAndSort()
         {
             EnsureDataLoaded();
+            lblFilterError.ForeColor = AppTheme.Error;
             lblFilterError.Text = string.Empty;
 
             decimal minPrice = nudMinPrice.Value;

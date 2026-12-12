@@ -1,4 +1,5 @@
 using System;
+using System.Drawing;
 
 namespace Gaziden_VTYS_Proje.Models
 {
@@ -19,5 +20,6 @@ namespace Gaziden_VTYS_Proje.Models
         public string City { get; set; }
         public DateTime ListingDate { get; set; }
         public bool IsFavorite { get; set; }
+        public Image CoverImage { get; set; }
     }
 }

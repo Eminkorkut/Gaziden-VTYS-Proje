@@ -587,6 +587,12 @@ namespace Gaziden_VTYS_Proje
             }
 
             ListingGalleryImageModel img = _detail.GalleryImages[_currentImageIndex];
+            if (img.LocalImage != null)
+            {
+                BrandVisualHelper.DrawAspectFitImage(e.Graphics, picMainVehicle.ClientRectangle, img.LocalImage);
+                return;
+            }
+
             string brand = _detail.Preview != null ? _detail.Preview.Brand : string.Empty;
             string model = _detail.Preview != null ? _detail.Preview.Model : string.Empty;
             int seed = _detail.Preview != null ? _detail.Preview.Id : 0;
@@ -617,19 +623,26 @@ namespace Gaziden_VTYS_Proje
             }
 
             ListingGalleryImageModel img = _detail.GalleryImages[idx];
-            string brand = _detail.Preview != null ? _detail.Preview.Brand : string.Empty;
-            string model = _detail.Preview != null ? _detail.Preview.Model : string.Empty;
-            int seed = _detail.Preview != null ? _detail.Preview.Id : 0;
+            if (img.LocalImage != null)
+            {
+                BrandVisualHelper.DrawAspectFitImage(e.Graphics, thumb.ClientRectangle, img.LocalImage);
+            }
+            else
+            {
+                string brand = _detail.Preview != null ? _detail.Preview.Brand : string.Empty;
+                string model = _detail.Preview != null ? _detail.Preview.Model : string.Empty;
+                int seed = _detail.Preview != null ? _detail.Preview.Id : 0;
 
-            BrandVisualHelper.DrawGalleryVehiclePerspective(
-                e.Graphics,
-                thumb.ClientSize,
-                brand,
-                model,
-                img.PerspectiveKey,
-                img.Caption,
-                seed,
-                isThumbnail: true);
+                BrandVisualHelper.DrawGalleryVehiclePerspective(
+                    e.Graphics,
+                    thumb.ClientSize,
+                    brand,
+                    model,
+                    img.PerspectiveKey,
+                    img.Caption,
+                    seed,
+                    isThumbnail: true);
+            }
 
             bool isSelected = idx == _currentImageIndex;
             Color borderColor = isSelected ? AppTheme.Primary : AppTheme.Border;

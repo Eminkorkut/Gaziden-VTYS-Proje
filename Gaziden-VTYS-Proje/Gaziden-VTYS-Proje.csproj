@@ -76,10 +76,19 @@
     <Compile Include="ListingDetailForm.Designer.cs">
       <DependentUpon>ListingDetailForm.cs</DependentUpon>
     </Compile>
+    <Compile Include="CreateListingForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="CreateListingForm.Designer.cs">
+      <DependentUpon>CreateListingForm.cs</DependentUpon>
+    </Compile>
     <Compile Include="Models\ListingPreviewModel.cs" />
     <Compile Include="Models\ListingDetailModel.cs" />
     <Compile Include="Models\ListingGalleryImageModel.cs" />
+    <Compile Include="Models\ListingDraftModel.cs" />
     <Compile Include="Data\Mock\MockListingDataProvider.cs" />
+    <Compile Include="Data\Mock\MockVehicleCatalog.cs" />
+    <Compile Include="Data\Mock\InMemoryListingStore.cs" />
     <Compile Include="UI\Controls\HomeControl.cs">
       <SubType>UserControl</SubType>
     </Compile>
@@ -107,6 +116,9 @@
     </EmbeddedResource>
     <EmbeddedResource Include="ListingDetailForm.resx">
       <DependentUpon>ListingDetailForm.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="CreateListingForm.resx">
+      <DependentUpon>CreateListingForm.cs</DependentUpon>
     </EmbeddedResource>
     <EmbeddedResource Include="UI\Controls\HomeControl.resx">
       <DependentUpon>HomeControl.cs</DependentUpon>
