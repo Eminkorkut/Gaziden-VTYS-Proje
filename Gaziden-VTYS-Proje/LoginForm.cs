@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using Gaziden_VTYS_Proje.UI.Theme;
@@ -16,6 +16,10 @@ namespace Gaziden_VTYS_Proje
         private bool _emailHasError;
         private bool _passwordHasError;
         private bool _isRegisterOpen;
+#if DEBUG
+        private bool _isMainPreviewOpen;
+        private LinkLabel _lnkPreviewMain;
+#endif
 
         public LoginForm()
         {
@@ -27,6 +31,10 @@ namespace Gaziden_VTYS_Proje
             BrandVisualHelper.EnableDoubleBuffering(pnlCard);
             BrandVisualHelper.EnableDoubleBuffering(pnlEmailInput);
             BrandVisualHelper.EnableDoubleBuffering(pnlPasswordInput);
+
+#if DEBUG
+            InitializeDebugPreviewLink();
+#endif
 
             Shown += LoginForm_Shown;
         }
@@ -256,6 +264,64 @@ namespace Gaziden_VTYS_Proje
                 }
             }
         }
+
+#if DEBUG
+        private void InitializeDebugPreviewLink()
+        {
+            _lnkPreviewMain = new LinkLabel();
+            _lnkPreviewMain.Name = "lnkPreviewMain";
+            _lnkPreviewMain.Text = "Ana Sayfayı Önizle (DEBUG)";
+            _lnkPreviewMain.AutoSize = true;
+            _lnkPreviewMain.Anchor = AnchorStyles.None;
+            _lnkPreviewMain.Cursor = Cursors.Hand;
+            _lnkPreviewMain.Font = new System.Drawing.Font(AppTheme.FontFamily, 8.75F, System.Drawing.FontStyle.Regular);
+            _lnkPreviewMain.LinkBehavior = LinkBehavior.HoverUnderline;
+            _lnkPreviewMain.LinkColor = AppTheme.TextSecondary;
+            _lnkPreviewMain.ActiveLinkColor = AppTheme.Dark;
+            _lnkPreviewMain.VisitedLinkColor = AppTheme.TextSecondary;
+            _lnkPreviewMain.Margin = new Padding(0, 10, 0, 0);
+            _lnkPreviewMain.LinkClicked += LnkPreviewMain_LinkClicked;
+
+            int rowIndex = tlpForm.RowCount;
+            tlpForm.RowCount = rowIndex + 1;
+            tlpForm.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            tlpForm.Controls.Add(_lnkPreviewMain, 0, rowIndex);
+        }
+
+        private void LnkPreviewMain_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
+        {
+            OpenMainFormPreview();
+        }
+
+        private void OpenMainFormPreview()
+        {
+            if (_isMainPreviewOpen || _isRegisterOpen)
+            {
+                return;
+            }
+
+            _isMainPreviewOpen = true;
+            try
+            {
+                Hide();
+
+                using (MainForm mainForm = new MainForm(isPreviewMode: true))
+                {
+                    mainForm.ShowDialog();
+                }
+            }
+            finally
+            {
+                _isMainPreviewOpen = false;
+                if (!IsDisposed)
+                {
+                    Show();
+                    Activate();
+                    txtEmail.Focus();
+                }
+            }
+        }
+#endif
 
         private void PnlCard_Paint(object sender, PaintEventArgs e)
         {

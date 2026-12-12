@@ -1,0 +1,23 @@
+using System;
+
+namespace Gaziden_VTYS_Proje.Models
+{
+    /// <summary>
+    /// Arayüz geliştirme aşamasında taşıt ilanlarını temsil eden geçici önizleme modelidir.
+    /// </summary>
+    public class ListingPreviewModel
+    {
+        public int Id { get; set; }
+        public string Title { get; set; }
+        public string Brand { get; set; }
+        public string Model { get; set; }
+        public int ModelYear { get; set; }
+        public int Mileage { get; set; }
+        public decimal Price { get; set; }
+        public string FuelType { get; set; }
+        public string Transmission { get; set; }
+        public string City { get; set; }
+        public DateTime ListingDate { get; set; }
+        public bool IsFavorite { get; set; }
+    }
+}

@@ -1,4 +1,4 @@
-﻿using System.Drawing;
+using System.Drawing;
 using System.Windows.Forms;
 
 namespace Gaziden_VTYS_Proje.UI.Theme
@@ -27,6 +27,10 @@ namespace Gaziden_VTYS_Proje.UI.Theme
         // Buton etkileşim renkleri
         public static readonly Color PrimaryHover = Color.FromArgb(245, 202, 0);
         public static readonly Color PrimaryPressed = Color.FromArgb(224, 184, 0);
+        public static readonly Color DarkHover = Color.FromArgb(43, 56, 74);
+        public static readonly Color DarkPressed = Color.FromArgb(55, 69, 90);
+        public static readonly Color SurfaceHover = Color.FromArgb(249, 250, 251);
+        public static readonly Color SidebarText = Color.FromArgb(229, 231, 235);
 
         // Tipografi standartları
         public const string FontFamily = "Segoe UI";

@@ -1,0 +1,367 @@
+using System;
+using System.ComponentModel;
+using System.Drawing;
+using System.Globalization;
+using System.Windows.Forms;
+using Gaziden_VTYS_Proje.Models;
+using Gaziden_VTYS_Proje.UI.Controls;
+using Gaziden_VTYS_Proje.UI.Theme;
+
+namespace Gaziden_VTYS_Proje
+{
+    public partial class MainForm : Form
+    {
+        private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
+
+        private readonly bool _isPreviewMode;
+        private readonly Font _navFontActive = new Font(AppTheme.FontFamilySemibold, 10F, FontStyle.Bold);
+        private readonly Font _navFontRegular = new Font(AppTheme.FontFamily, 10F, FontStyle.Regular);
+        private HomeControl _homeControl;
+        private UserControl _activeControl;
+        private Button _activeNavButton;
+
+        public MainForm()
+            : this(isPreviewMode: true)
+        {
+        }
+
+        public MainForm(bool isPreviewMode)
+        {
+            _isPreviewMode = isPreviewMode;
+
+            InitializeComponent();
+            ApplyTheme();
+            ConfigureSessionDisplay();
+
+            BrandVisualHelper.EnableDoubleBuffering(pnlHeader);
+            BrandVisualHelper.EnableDoubleBuffering(pnlSidebar);
+            BrandVisualHelper.EnableDoubleBuffering(pnlContent);
+        }
+
+        private void ApplyTheme()
+        {
+            BackColor = AppTheme.Background;
+            pnlHeader.BackColor = AppTheme.Primary;
+            lblBrand.ForeColor = AppTheme.Dark;
+
+            pnlSearchBox.BackColor = AppTheme.Surface;
+            txtSearch.BackColor = AppTheme.Surface;
+            txtSearch.ForeColor = AppTheme.TextPrimary;
+
+            btnSearch.BackColor = AppTheme.Dark;
+            btnSearch.ForeColor = AppTheme.Surface;
+            btnSearch.FlatAppearance.MouseOverBackColor = AppTheme.DarkHover;
+            btnSearch.FlatAppearance.MouseDownBackColor = AppTheme.DarkPressed;
+
+            btnCreateListing.BackColor = AppTheme.Dark;
+            btnCreateListing.ForeColor = AppTheme.Surface;
+            btnCreateListing.FlatAppearance.MouseOverBackColor = AppTheme.DarkHover;
+            btnCreateListing.FlatAppearance.MouseDownBackColor = AppTheme.DarkPressed;
+
+            pnlAccountHost.BackColor = AppTheme.PrimaryHover;
+            lblUserName.ForeColor = AppTheme.Dark;
+            btnAccount.ForeColor = AppTheme.Dark;
+
+            pnlSidebar.BackColor = AppTheme.Dark;
+            pnlSidebarDivider.BackColor = AppTheme.DarkPressed;
+            lblPreviewBadge.BackColor = AppTheme.DarkHover;
+            lblPreviewBadge.ForeColor = AppTheme.Primary;
+            lblVersion.ForeColor = AppTheme.BrandFooter;
+
+            btnLogout.BackColor = AppTheme.Dark;
+            btnLogout.ForeColor = AppTheme.SidebarText;
+            btnLogout.FlatAppearance.MouseOverBackColor = AppTheme.DarkHover;
+
+            pnlContent.BackColor = AppTheme.Background;
+        }
+
+        private void ConfigureSessionDisplay()
+        {
+            if (_isPreviewMode)
+            {
+                Text = "Gaziden - Taşıt Alım Satım Platformu (Önizleme Modu)";
+                lblUserName.Text = "Misafir Kullanıcı (Önizleme)";
+                lblPreviewBadge.Visible = true;
+            }
+            else
+            {
+                Text = "Gaziden - Taşıt Alım Satım Platformu";
+                lblUserName.Text = "Misafir Kullanıcı";
+                lblPreviewBadge.Visible = false;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            BrandVisualHelper.ApplyPlaceholder(txtSearch, "Marka, model veya ilan ara...");
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+
+            if (IsInDesignMode())
+            {
+                return;
+            }
+
+            ClampWindowToWorkingArea();
+            NavigateToHome();
+        }
+
+        private bool IsInDesignMode()
+        {
+            return LicenseManager.UsageMode == LicenseUsageMode.Designtime || DesignMode;
+        }
+
+        private void ClampWindowToWorkingArea()
+        {
+            Rectangle workingArea = Screen.FromControl(this).WorkingArea;
+
+            int safeWidth = Math.Min(Width, workingArea.Width);
+            int safeHeight = Math.Min(Height, workingArea.Height);
+
+            if (safeWidth < MinimumSize.Width || safeHeight < MinimumSize.Height)
+            {
+                MinimumSize = new Size(
+                    Math.Min(MinimumSize.Width, workingArea.Width),
+                    Math.Min(MinimumSize.Height, workingArea.Height));
+            }
+
+            if (Width != safeWidth || Height != safeHeight)
+            {
+                Size = new Size(safeWidth, safeHeight);
+                CenterToScreen();
+            }
+        }
+
+        public void NavigateToHome()
+        {
+            if (_homeControl == null || _homeControl.IsDisposed)
+            {
+                _homeControl = new HomeControl();
+                _homeControl.Dock = DockStyle.Fill;
+                _homeControl.ListingSelected += HomeControl_ListingSelected;
+                _homeControl.SearchResetRequested += HomeControl_SearchResetRequested;
+            }
+
+            ShowContentControl(_homeControl);
+            SetActiveNavigationButton(btnHome);
+        }
+
+        private void ShowContentControl(UserControl targetControl)
+        {
+            if (targetControl == null || _activeControl == targetControl)
+            {
+                return;
+            }
+
+            pnlContent.SuspendLayout();
+            try
+            {
+                if (_activeControl != null)
+                {
+                    pnlContent.Controls.Remove(_activeControl);
+                    if (_activeControl != _homeControl)
+                    {
+                        _activeControl.Dispose();
+                    }
+                }
+
+                _activeControl = targetControl;
+                _activeControl.Dock = DockStyle.Fill;
+                pnlContent.Controls.Add(_activeControl);
+            }
+            finally
+            {
+                pnlContent.ResumeLayout(true);
+            }
+        }
+
+        private void SetActiveNavigationButton(Button activeButton)
+        {
+            if (_activeNavButton == activeButton)
+            {
+                return;
+            }
+
+            _activeNavButton = activeButton;
+            Button[] navButtons = { btnHome, btnMyListings, btnFavorites, btnProfile };
+
+            foreach (Button btn in navButtons)
+            {
+                bool isActive = btn == activeButton;
+                btn.BackColor = isActive ? AppTheme.Primary : AppTheme.Dark;
+                btn.ForeColor = isActive ? AppTheme.Dark : AppTheme.SidebarText;
+                btn.Font = isActive ? _navFontActive : _navFontRegular;
+                btn.FlatAppearance.MouseOverBackColor = isActive ? AppTheme.PrimaryHover : AppTheme.DarkHover;
+                btn.Invalidate();
+            }
+        }
+
+        private void CleanupActiveControls()
+        {
+            if (_homeControl != null)
+            {
+                _homeControl.ListingSelected -= HomeControl_ListingSelected;
+                _homeControl.SearchResetRequested -= HomeControl_SearchResetRequested;
+                if (!_homeControl.IsDisposed)
+                {
+                    _homeControl.Dispose();
+                }
+                _homeControl = null;
+            }
+
+            if (_activeControl != null && !_activeControl.IsDisposed)
+            {
+                _activeControl.Dispose();
+            }
+            _activeControl = null;
+
+            _navFontActive.Dispose();
+            _navFontRegular.Dispose();
+        }
+
+        private void ExecuteGlobalSearch()
+        {
+            NavigateToHome();
+            if (_homeControl != null)
+            {
+                _homeControl.SetSearchQuery(txtSearch.Text);
+            }
+        }
+
+        private void HomeControl_SearchResetRequested(object sender, EventArgs e)
+        {
+            if (!string.IsNullOrEmpty(txtSearch.Text))
+            {
+                txtSearch.Text = string.Empty;
+            }
+        }
+
+        private void HomeControl_ListingSelected(object sender, ListingPreviewModel listing)
+        {
+            if (listing == null)
+            {
+                return;
+            }
+
+            string message = string.Format(
+                TrCulture,
+                "İlan No: #{0}\r\nAraç: {1} {2} ({3})\r\nFiyat: {4:N0} TL\r\n\r\nİlan detay ekranı sonraki geliştirme aşamasında eklenecektir.",
+                listing.Id,
+                listing.Brand,
+                listing.Model,
+                listing.ModelYear,
+                listing.Price);
+
+            MessageBox.Show(message, "Gaziden - İlan Önizleme", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        private void ShowPlannedFeatureInfo(string screenName)
+        {
+            MessageBox.Show(
+                string.Format(TrCulture, "{0} ekranı sonraki geliştirme aşamasında eklenecektir.", screenName),
+                "Gaziden",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+        }
+
+        private void PnlHeaderBrand_Click(object sender, EventArgs e)
+        {
+            NavigateToHome();
+        }
+
+        private void BtnSearch_Click(object sender, EventArgs e)
+        {
+            ExecuteGlobalSearch();
+        }
+
+        private void TxtSearch_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.SuppressKeyPress = true;
+                ExecuteGlobalSearch();
+            }
+        }
+
+        private void BtnCreateListing_Click(object sender, EventArgs e)
+        {
+            ShowPlannedFeatureInfo("İlan Ver");
+        }
+
+        private void BtnAccount_Click(object sender, EventArgs e)
+        {
+            Point menuLocation = new Point(0, pnlAccountHost.Height);
+            cmsAccount.Show(pnlAccountHost, menuLocation);
+        }
+
+        private void BtnHome_Click(object sender, EventArgs e)
+        {
+            NavigateToHome();
+        }
+
+        private void BtnMyListings_Click(object sender, EventArgs e)
+        {
+            ShowPlannedFeatureInfo("İlanlarım");
+        }
+
+        private void BtnFavorites_Click(object sender, EventArgs e)
+        {
+            ShowPlannedFeatureInfo("Favorilerim");
+        }
+
+        private void BtnProfile_Click(object sender, EventArgs e)
+        {
+            ShowPlannedFeatureInfo("Profilim");
+        }
+
+        private void BtnLogout_Click(object sender, EventArgs e)
+        {
+            Close();
+        }
+
+        private void PnlBrandIcon_Paint(object sender, PaintEventArgs e)
+        {
+            Rectangle iconRect = new Rectangle(2, (pnlBrandIcon.Height - 24) / 2, 30, 24);
+            BrandVisualHelper.DrawMiniCarIcon(e.Graphics, iconRect, AppTheme.Dark);
+        }
+
+        private void PnlSearchBox_Paint(object sender, PaintEventArgs e)
+        {
+            BrandVisualHelper.DrawRoundedCardBorder(e.Graphics, pnlSearchBox.Size, AppTheme.Border, 4, 1);
+        }
+
+        private void PnlSearchIcon_Paint(object sender, PaintEventArgs e)
+        {
+            Rectangle iconRect = new Rectangle(6, (pnlSearchIcon.Height - 16) / 2, 16, 16);
+            BrandVisualHelper.DrawNavigationIcon(e.Graphics, iconRect, "search", AppTheme.TextSecondary);
+        }
+
+        private void BtnAccount_Paint(object sender, PaintEventArgs e)
+        {
+            Rectangle iconRect = new Rectangle(4, (btnAccount.Height - 16) / 2, 16, 16);
+            BrandVisualHelper.DrawNavigationIcon(e.Graphics, iconRect, "profile", AppTheme.Dark);
+        }
+
+        private void SidebarNavButton_Paint(object sender, PaintEventArgs e)
+        {
+            Button btn = sender as Button;
+            if (btn == null)
+            {
+                return;
+            }
+
+            string iconKey = btn.Tag as string;
+            if (string.IsNullOrEmpty(iconKey))
+            {
+                return;
+            }
+
+            Rectangle iconRect = new Rectangle(14, (btn.Height - 18) / 2, 18, 18);
+            BrandVisualHelper.DrawNavigationIcon(e.Graphics, iconRect, iconKey, btn.ForeColor);
+        }
+    }
+}
