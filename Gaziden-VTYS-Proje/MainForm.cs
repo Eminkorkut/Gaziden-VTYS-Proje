@@ -24,6 +24,7 @@ namespace Gaziden_VTYS_Proje
         private Button _activeNavButton;
         private bool _isDetailOpen;
         private bool _isCreateOpen;
+        private bool _isEditOpen;
 
         public InMemoryListingStore ListingStore
         {
@@ -296,11 +297,49 @@ namespace Gaziden_VTYS_Proje
 
         private void MyListingsControl_EditListingRequested(object sender, int listingId)
         {
-            MessageBox.Show(
-                "İlan düzenleme ekranı bir sonraki geliştirme aşamasında etkinleştirilecektir.",
-                "Gaziden",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
+            OpenEditListingForm(listingId);
+        }
+
+        public void OpenEditListingForm(int listingId)
+        {
+            if (_isEditOpen || _isCreateOpen || _isDetailOpen)
+            {
+                return;
+            }
+
+            string errorMessage;
+            if (!_listingStore.CanEdit(listingId, _listingStore.CurrentUserId, out errorMessage))
+            {
+                MessageBox.Show(
+                    errorMessage ?? "Bu ilan düzenlenemez.",
+                    "Gaziden",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+
+            _isEditOpen = true;
+            try
+            {
+                using (EditListingForm editForm = new EditListingForm(_listingStore, listingId))
+                {
+                    if (!editForm.LoadedSuccessfully)
+                    {
+                        return;
+                    }
+
+                    if (editForm.ShowDialog(this) == DialogResult.OK &&
+                        _myListingsControl != null &&
+                        !_myListingsControl.IsDisposed)
+                    {
+                        _myListingsControl.SelectRowByListingId(listingId);
+                    }
+                }
+            }
+            finally
+            {
+                _isEditOpen = false;
+            }
         }
 
         private void ExecuteGlobalSearch()

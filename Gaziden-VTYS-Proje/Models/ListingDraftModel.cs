@@ -5,15 +5,49 @@ using System.Drawing;
 namespace Gaziden_VTYS_Proje.Models
 {
     /// <summary>
-    /// İlan oluşturma sihirbazında eklenen tek bir yerel fotoğraf öğesini temsil eder.
+    /// İlan oluşturma ve düzenleme sihirbazındaki tek bir fotoğraf öğesini temsil eder.
     /// </summary>
     public class ListingDraftPhotoItem : IDisposable
     {
         public string SourcePath { get; set; }
         public string FileName { get; set; }
+        public string PerspectiveKey { get; set; }
+        public bool IsExisting { get; set; }
+
+        /// <summary>
+        /// Yeni yüklenen (taslağa ait) tam boy görüntüdür. Mevcut ilan görsellerinde null kalır.
+        /// </summary>
         public Image DisplayImage { get; set; }
+
+        /// <summary>
+        /// Mevcut ilana (InMemoryListingStore'a) ait görsel referansıdır; taslak tarafından dispose edilmez.
+        /// </summary>
+        public Image ExistingImageRef { get; set; }
+
+        /// <summary>
+        /// Sihirbaz önizleme ızgarasında gösterilen küçük resim kopyasıdır (taslak tarafından dispose edilir).
+        /// </summary>
         public Image ThumbnailImage { get; set; }
+
         public bool IsCover { get; set; }
+
+        public Image EffectiveImage
+        {
+            get { return DisplayImage ?? ExistingImageRef; }
+        }
+
+        public string IdentityKey
+        {
+            get
+            {
+                if (!string.IsNullOrWhiteSpace(SourcePath))
+                {
+                    return SourcePath;
+                }
+
+                return (PerspectiveKey ?? string.Empty) + "|" + (FileName ?? string.Empty);
+            }
+        }
 
         public void DisposeThumbnailOnly()
         {
@@ -26,7 +60,7 @@ namespace Gaziden_VTYS_Proje.Models
 
         public void Dispose()
         {
-            if (DisplayImage != null)
+            if (!IsExisting && DisplayImage != null)
             {
                 DisplayImage.Dispose();
                 DisplayImage = null;
@@ -41,7 +75,7 @@ namespace Gaziden_VTYS_Proje.Models
     }
 
     /// <summary>
-    /// İlan oluşturma adımları boyunca kullanıcının girdiği bilgileri tutan geçici taslak modelidir.
+    /// İlan oluşturma ve düzenleme adımları boyunca kullanıcının girdiği bilgileri tutan geçici taslak modelidir.
     /// </summary>
     public class ListingDraftModel
     {

@@ -15,17 +15,17 @@ namespace Gaziden_VTYS_Proje
 {
     public partial class CreateListingForm : Form
     {
-        private const string SelectPrompt = "Seçiniz...";
-        private const int MaxPhotos = 10;
-        private const long MaxPhotoBytes = 10L * 1024L * 1024L;
-        private const int MaxDisplayWidth = 960;
-        private const int MaxDisplayHeight = 640;
-        private const int MaxThumbWidth = 156;
-        private const int MaxThumbHeight = 104;
+        protected const string SelectPrompt = "Seçiniz...";
+        protected const int MaxPhotos = 10;
+        protected const long MaxPhotoBytes = 10L * 1024L * 1024L;
+        protected const int MaxDisplayWidth = 960;
+        protected const int MaxDisplayHeight = 640;
+        protected const int MaxThumbWidth = 156;
+        protected const int MaxThumbHeight = 104;
 
-        private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
+        protected static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
         private static readonly string[] AllowedExtensions = { ".jpg", ".jpeg", ".png" };
-        private static readonly string[] StepTitles =
+        protected static readonly string[] StepTitles =
         {
             "1. Araç Bilgileri",
             "2. Teknik Özellikler",
@@ -34,7 +34,7 @@ namespace Gaziden_VTYS_Proje
             "5. Önizleme ve Yayımlama"
         };
 
-        private static readonly string[] StepLabels =
+        protected static readonly string[] StepLabels =
         {
             "01 — Araç Bilgileri",
             "02 — Teknik Özellikler",
@@ -43,17 +43,19 @@ namespace Gaziden_VTYS_Proje
             "05 — Önizleme"
         };
 
-        private readonly InMemoryListingStore _listingStore;
-        private readonly ListingDraftModel _draft = new ListingDraftModel();
-        private readonly bool[] _completedSteps = new bool[5];
-        private readonly Font _stepFontActive = new Font(AppTheme.FontFamilySemibold, 9.5F, FontStyle.Bold);
-        private readonly Font _stepFontRegular = new Font(AppTheme.FontFamily, 9.5F, FontStyle.Regular);
+        protected readonly InMemoryListingStore _listingStore;
+        protected readonly ListingDraftModel _draft = new ListingDraftModel();
+        protected readonly bool[] _completedSteps = new bool[5];
+        protected readonly Font _stepFontActive = new Font(AppTheme.FontFamilySemibold, 9.5F, FontStyle.Bold);
+        protected readonly Font _stepFontRegular = new Font(AppTheme.FontFamily, 9.5F, FontStyle.Regular);
 
-        private int _currentStep;
-        private bool _isInitializing;
-        private bool _isDirty;
-        private bool _isPublished;
-        private bool _isCancellingConfirmed;
+        protected int _currentStep;
+        protected bool _isInitializing;
+        protected bool _isDirty;
+        protected bool _isPublished;
+        protected bool _isCancellingConfirmed;
+
+        public ListingEditorMode EditorMode { get; protected set; }
 
 #if DEBUG
         private Button _btnAddDebugPhoto;
@@ -74,6 +76,7 @@ namespace Gaziden_VTYS_Proje
 
         public CreateListingForm(InMemoryListingStore listingStore)
         {
+            EditorMode = ListingEditorMode.Create;
             _listingStore = listingStore;
 
             InitializeComponent();
@@ -407,7 +410,7 @@ namespace Gaziden_VTYS_Proje
             }
         }
 
-        private static void PopulateComboWithPrompt(ComboBox combo, IEnumerable<string> items)
+        protected static void PopulateComboWithPrompt(ComboBox combo, IEnumerable<string> items)
         {
             combo.Items.Clear();
             combo.Items.Add(SelectPrompt);
@@ -418,7 +421,7 @@ namespace Gaziden_VTYS_Proje
             combo.SelectedIndex = 0;
         }
 
-        private static string GetSelectedValue(ComboBox combo)
+        protected static string GetSelectedValue(ComboBox combo)
         {
             string selected = combo.SelectedItem as string;
             if (string.IsNullOrWhiteSpace(selected) || string.Equals(selected, SelectPrompt, StringComparison.Ordinal))
@@ -514,7 +517,7 @@ namespace Gaziden_VTYS_Proje
             }
         }
 
-        private void UpdateCharacterCounters()
+        protected void UpdateCharacterCounters()
         {
             lblTitleCount.Text = string.Format(TrCulture, "{0} / 150", txtListingTitle.Text.Length);
             lblDescriptionCount.Text = string.Format(TrCulture, "{0} / 5000", txtDescription.Text.Length);
@@ -563,12 +566,12 @@ namespace Gaziden_VTYS_Proje
             pnlStep4Photos.Visible = _currentStep == 3;
             pnlStep5Preview.Visible = _currentStep == 4;
 
-            lblStepTitle.Text = StepTitles[_currentStep];
+            lblStepTitle.Text = GetStepTitle(_currentStep);
             lblProgress.Text = string.Format(TrCulture, "Adım {0} / 5", _currentStep + 1);
 
             btnPrevious.Visible = _currentStep > 0;
             btnNext.Visible = _currentStep < 4;
-            btnPublish.Visible = _currentStep == 4;
+            btnPublish.Visible = EditorMode == ListingEditorMode.Create && _currentStep == 4;
 
             if (_currentStep == 4)
             {
@@ -576,11 +579,21 @@ namespace Gaziden_VTYS_Proje
                 PopulatePreviewStep();
             }
 
+            OnStepEntered(_currentStep);
             UpdateStepSidebarVisuals();
             pnlStepContent.AutoScrollPosition = new Point(0, 0);
         }
 
-        private void UpdateStepSidebarVisuals()
+        protected virtual string GetStepTitle(int stepIndex)
+        {
+            return StepTitles[stepIndex];
+        }
+
+        protected virtual void OnStepEntered(int stepIndex)
+        {
+        }
+
+        protected void UpdateStepSidebarVisuals()
         {
             Button[] buttons = { btnStep1, btnStep2, btnStep3, btnStep4, btnStep5 };
 
@@ -817,7 +830,7 @@ namespace Gaziden_VTYS_Proje
             return true;
         }
 
-        private bool ValidateAllSteps()
+        protected bool ValidateAllSteps()
         {
             for (int step = 0; step < 4; step++)
             {
@@ -843,18 +856,18 @@ namespace Gaziden_VTYS_Proje
             return false;
         }
 
-        private void ShowValidation(string message)
+        protected void ShowValidation(string message)
         {
             lblValidation.ForeColor = AppTheme.Error;
             lblValidation.Text = message;
         }
 
-        private void ClearValidation()
+        protected void ClearValidation()
         {
             lblValidation.Text = string.Empty;
         }
 
-        private void SyncDraftFromInputs()
+        protected void SyncDraftFromInputs()
         {
             _draft.Category = GetSelectedValue(cmbCategory) ?? "Otomobil";
             _draft.Brand = GetSelectedValue(cmbBrand);
@@ -1015,7 +1028,7 @@ namespace Gaziden_VTYS_Proje
             }
         }
 
-        private static Bitmap CreateResizedBitmap(Image source, int maxW, int maxH)
+        protected static Bitmap CreateResizedBitmap(Image source, int maxW, int maxH)
         {
             float ratio = Math.Min(1f, Math.Min((float)maxW / source.Width, (float)maxH / source.Height));
             int targetW = Math.Max(1, (int)Math.Round(source.Width * ratio));
@@ -1083,7 +1096,7 @@ namespace Gaziden_VTYS_Proje
             RefreshPhotoGalleryUI();
         }
 
-        private void RefreshPhotoGalleryUI()
+        protected void RefreshPhotoGalleryUI()
         {
             lblPhotoCount.Text = string.Format(TrCulture, "{0} / {1} fotoğraf eklendi", _draft.Photos.Count, MaxPhotos);
             picCoverPreview.Invalidate();
@@ -1212,9 +1225,23 @@ namespace Gaziden_VTYS_Proje
         private void PicCoverPreview_Paint(object sender, PaintEventArgs e)
         {
             ListingDraftPhotoItem cover = _draft.GetCoverPhoto();
-            if (cover != null && cover.DisplayImage != null)
+            if (cover != null && cover.EffectiveImage != null)
             {
-                BrandVisualHelper.DrawAspectFitImage(e.Graphics, picCoverPreview.ClientRectangle, cover.DisplayImage);
+                BrandVisualHelper.DrawAspectFitImage(e.Graphics, picCoverPreview.ClientRectangle, cover.EffectiveImage);
+                return;
+            }
+
+            if (cover != null && !string.IsNullOrWhiteSpace(cover.PerspectiveKey) && cover.PerspectiveKey != "local")
+            {
+                BrandVisualHelper.DrawGalleryVehiclePerspective(
+                    e.Graphics,
+                    picCoverPreview.ClientSize,
+                    GetSelectedValue(cmbBrand) ?? "Gaziden",
+                    GetSelectedValue(cmbModel) ?? string.Empty,
+                    cover.PerspectiveKey,
+                    cover.FileName,
+                    0,
+                    isThumbnail: false);
                 return;
             }
 
@@ -1228,7 +1255,7 @@ namespace Gaziden_VTYS_Proje
             }
         }
 
-        private void PopulatePreviewStep()
+        protected virtual void PopulatePreviewStep()
         {
             ListingDraftPhotoItem cover = _draft.GetCoverPhoto();
             ListingPreviewModel previewModel = new ListingPreviewModel
@@ -1245,7 +1272,7 @@ namespace Gaziden_VTYS_Proje
                 City = _draft.City,
                 ListingDate = DateTime.Today,
                 IsFavorite = false,
-                CoverImage = cover != null ? cover.DisplayImage : null
+                CoverImage = cover != null ? cover.EffectiveImage : null
             };
             previewCard.BindListing(previewModel);
 
@@ -1384,6 +1411,16 @@ namespace Gaziden_VTYS_Proje
             Close();
         }
 
+        protected virtual bool HasUnsavedChanges()
+        {
+            return _isDirty || _draft.Photos.Count > 0;
+        }
+
+        protected virtual string GetCancelConfirmationMessage()
+        {
+            return "İlan oluşturma işlemini iptal etmek istediğinizden emin misiniz? Girdiğiniz bilgiler kaybolacaktır.";
+        }
+
         private void CreateListingForm_FormClosing(object sender, FormClosingEventArgs e)
         {
             if (_isPublished || _isCancellingConfirmed)
@@ -1391,14 +1428,13 @@ namespace Gaziden_VTYS_Proje
                 return;
             }
 
-            bool hasData = _isDirty || _draft.Photos.Count > 0;
-            if (!hasData)
+            if (!HasUnsavedChanges())
             {
                 return;
             }
 
             DialogResult confirm = MessageBox.Show(
-                "İlan oluşturma işlemini iptal etmek istediğinizden emin misiniz? Girdiğiniz bilgiler kaybolacaktır.",
+                GetCancelConfirmationMessage(),
                 "Gaziden",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question,

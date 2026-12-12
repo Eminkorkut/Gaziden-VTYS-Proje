@@ -19,6 +19,7 @@ namespace Gaziden_VTYS_Proje.Models
         public string Transmission { get; set; }
         public string City { get; set; }
         public DateTime ListingDate { get; set; }
+        public DateTime? UpdatedAt { get; set; }
         public bool IsFavorite { get; set; }
         public int OwnerId { get; set; }
         public ListingStatus Status { get; set; }

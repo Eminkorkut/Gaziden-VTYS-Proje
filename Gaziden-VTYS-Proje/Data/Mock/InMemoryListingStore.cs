@@ -20,6 +20,7 @@ namespace Gaziden_VTYS_Proje.Data.Mock
         public int CurrentUserId { get; private set; }
 
         public event EventHandler<ListingPreviewModel> ListingAdded;
+        public event EventHandler<int> ListingUpdated;
         public event EventHandler<int> ListingStatusChanged;
         public event EventHandler<int> ListingDeleted;
         public event EventHandler ListingsChanged;
@@ -217,6 +218,180 @@ namespace Gaziden_VTYS_Proje.Data.Mock
 
             RaiseListingsChanged();
             return detail;
+        }
+
+        public bool CanEdit(int listingId, int actorUserId, out string errorMessage)
+        {
+            errorMessage = null;
+
+            ListingPreviewModel listing = GetById(listingId);
+            if (listing == null)
+            {
+                errorMessage = "Düzenlenecek ilan bulunamadı.";
+                return false;
+            }
+
+            if (listing.OwnerId != actorUserId)
+            {
+                errorMessage = "Bu ilanı düzenleme yetkiniz bulunmamaktadır.";
+                return false;
+            }
+
+            if (listing.Status == ListingStatus.Sold)
+            {
+                errorMessage = "Satıldı durumundaki ilanlar düzenlenemez.";
+                return false;
+            }
+
+            return true;
+        }
+
+        public bool UpdateListing(int listingId, int actorUserId, ListingDraftModel draft, out string errorMessage)
+        {
+            errorMessage = null;
+
+            if (draft == null)
+            {
+                errorMessage = "Güncellenecek ilan verisi geçersiz.";
+                return false;
+            }
+
+            if (!CanEdit(listingId, actorUserId, out errorMessage))
+            {
+                return false;
+            }
+
+            ListingDetailModel detail = GetDetailById(listingId);
+            if (detail == null || detail.Preview == null)
+            {
+                errorMessage = "Düzenlenecek ilan detayları bulunamadı.";
+                return false;
+            }
+
+            // Kısmi güncelleme oluşmaması için tüm temel alanları mutasyon öncesi doğrula
+            if (string.IsNullOrWhiteSpace(draft.Brand) ||
+                string.IsNullOrWhiteSpace(draft.Model) ||
+                string.IsNullOrWhiteSpace(draft.Title) ||
+                string.IsNullOrWhiteSpace(draft.Description) ||
+                draft.Price <= 0 ||
+                string.IsNullOrWhiteSpace(draft.City) ||
+                string.IsNullOrWhiteSpace(draft.District) ||
+                string.IsNullOrWhiteSpace(draft.FuelType) ||
+                string.IsNullOrWhiteSpace(draft.Transmission) ||
+                draft.Photos == null ||
+                draft.Photos.Count == 0)
+            {
+                errorMessage = "İlan bilgileri eksik veya geçersiz. Güncelleme gerçekleştirilmedi.";
+                return false;
+            }
+
+            // Yeni galeri listesini ve sahiplik kümesini hazırla (kapak fotoğrafı ilk sırada)
+            ListingDraftPhotoItem coverItem = draft.GetCoverPhoto();
+            List<ListingDraftPhotoItem> orderedDraftPhotos = new List<ListingDraftPhotoItem>();
+            if (coverItem != null)
+            {
+                orderedDraftPhotos.Add(coverItem);
+            }
+            foreach (ListingDraftPhotoItem photo in draft.Photos)
+            {
+                if (photo != coverItem)
+                {
+                    orderedDraftPhotos.Add(photo);
+                }
+            }
+
+            List<ListingGalleryImageModel> updatedGallery = new List<ListingGalleryImageModel>();
+            List<Image> newOwnedImages = new List<Image>();
+
+            foreach (ListingDraftPhotoItem photo in orderedDraftPhotos)
+            {
+                Image effectiveImage = photo.EffectiveImage;
+                if (effectiveImage != null)
+                {
+                    newOwnedImages.Add(effectiveImage);
+                }
+
+                updatedGallery.Add(new ListingGalleryImageModel
+                {
+                    PerspectiveKey = string.IsNullOrWhiteSpace(photo.PerspectiveKey) ? "local" : photo.PerspectiveKey,
+                    Caption = string.IsNullOrWhiteSpace(photo.FileName) ? "Araç Fotoğrafı" : photo.FileName,
+                    LocalImage = effectiveImage
+                });
+            }
+
+            // Taslaktaki yeni yüklenen görsellerin sahipliğini devral
+            foreach (ListingDraftPhotoItem photo in draft.Photos)
+            {
+                photo.DisplayImage = null;
+                photo.DisposeThumbnailOnly();
+            }
+
+            // Artık kullanılmayan eski yüklenmiş görselleri belirle
+            List<Image> imagesToDispose = new List<Image>();
+            List<Image> previousOwned;
+            if (_ownedImagesByListing.TryGetValue(listingId, out previousOwned))
+            {
+                foreach (Image oldImg in previousOwned)
+                {
+                    if (oldImg != null && !newOwnedImages.Contains(oldImg))
+                    {
+                        imagesToDispose.Add(oldImg);
+                    }
+                }
+            }
+
+            // Mevcut nesne referanslarını yerinde güncelle (Id, OwnerId, ListingDate, Status, IsFavorite korunur)
+            ListingPreviewModel preview = detail.Preview;
+            preview.Title = draft.Title.Trim();
+            preview.Brand = draft.Brand;
+            preview.Model = draft.Model;
+            preview.ModelYear = draft.ModelYear;
+            preview.Mileage = draft.Mileage;
+            preview.Price = draft.Price;
+            preview.FuelType = draft.FuelType;
+            preview.Transmission = draft.Transmission;
+            preview.City = draft.City;
+            preview.CoverImage = updatedGallery.Count > 0 ? updatedGallery[0].LocalImage : null;
+            preview.UpdatedAt = DateTime.Now;
+
+            detail.TrimLevel = string.IsNullOrWhiteSpace(draft.TrimLevel) ? null : draft.TrimLevel.Trim();
+            detail.District = draft.District;
+            detail.BodyType = draft.BodyType;
+            detail.Color = draft.Color;
+            detail.VehicleCondition = draft.VehicleCondition;
+            detail.EngineDisplacementCc = string.Equals(draft.FuelType, "Elektrik", StringComparison.OrdinalIgnoreCase)
+                ? null
+                : draft.EngineDisplacementCc;
+            detail.EnginePowerHp = draft.EnginePowerHp;
+            detail.DriveType = draft.DriveType;
+            detail.HasHeavyDamageRecord = draft.HasHeavyDamageRecord;
+            detail.IsExchangeAvailable = draft.IsExchangeAvailable;
+            detail.HasWarranty = draft.HasWarranty;
+            detail.Description = draft.Description.Trim();
+            detail.GalleryImages = updatedGallery;
+
+            if (newOwnedImages.Count > 0)
+            {
+                _ownedImagesByListing[listingId] = newOwnedImages;
+            }
+            else
+            {
+                _ownedImagesByListing.Remove(listingId);
+            }
+
+            foreach (Image unusedImg in imagesToDispose)
+            {
+                unusedImg.Dispose();
+            }
+
+            EventHandler<int> updatedHandler = ListingUpdated;
+            if (updatedHandler != null)
+            {
+                updatedHandler(this, listingId);
+            }
+
+            RaiseListingsChanged();
+            return true;
         }
 
         public bool ChangeStatus(int listingId, int actorUserId, ListingStatus newStatus, out string errorMessage)

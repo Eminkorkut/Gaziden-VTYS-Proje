@@ -260,6 +260,8 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private void PopulateGridRows(List<ListingPreviewModel> listings)
         {
+            int? selectedListingId = GetSelectedListingId();
+
             dgvMyListings.SuspendLayout();
             try
             {
@@ -294,10 +296,39 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                     row.Cells["colInfo"].Style.WrapMode = DataGridViewTriState.True;
                     row.Cells["colPrice"].Style.Font = new Font(AppTheme.FontFamilySemibold, 9.25F, FontStyle.Bold);
                 }
+
+                if (selectedListingId.HasValue)
+                {
+                    SelectRowByListingId(selectedListingId.Value);
+                }
             }
             finally
             {
                 dgvMyListings.ResumeLayout(true);
+            }
+        }
+
+        public int? GetSelectedListingId()
+        {
+            if (dgvMyListings.SelectedRows.Count == 0)
+            {
+                return null;
+            }
+
+            object tag = dgvMyListings.SelectedRows[0].Tag;
+            return tag is int ? (int?)((int)tag) : null;
+        }
+
+        public void SelectRowByListingId(int listingId)
+        {
+            foreach (DataGridViewRow row in dgvMyListings.Rows)
+            {
+                if (row.Tag is int && (int)row.Tag == listingId)
+                {
+                    dgvMyListings.ClearSelection();
+                    row.Selected = true;
+                    break;
+                }
             }
         }
 
@@ -543,6 +574,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
             _contextListingId = listingId;
 
+            miEdit.Visible = listing.Status == ListingStatus.Active || listing.Status == ListingStatus.Inactive;
             miDeactivate.Visible = listing.Status == ListingStatus.Active;
             miReactivate.Visible = listing.Status == ListingStatus.Inactive;
             miMarkAsSold.Visible = listing.Status == ListingStatus.Active || listing.Status == ListingStatus.Inactive;
