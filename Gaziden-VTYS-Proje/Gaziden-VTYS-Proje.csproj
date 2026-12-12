@@ -88,6 +88,12 @@
     <Compile Include="EditListingForm.Designer.cs">
       <DependentUpon>EditListingForm.cs</DependentUpon>
     </Compile>
+    <Compile Include="AdminForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="AdminForm.Designer.cs">
+      <DependentUpon>AdminForm.cs</DependentUpon>
+    </Compile>
     <Compile Include="Models\ListingPreviewModel.cs" />
     <Compile Include="Models\ListingDetailModel.cs" />
     <Compile Include="Models\ListingGalleryImageModel.cs" />
@@ -96,12 +102,15 @@
     <Compile Include="Models\ListingEditorMode.cs" />
     <Compile Include="Models\FavoriteListingModel.cs" />
     <Compile Include="Models\UserPreviewModel.cs" />
+    <Compile Include="Models\SessionContext.cs" />
+    <Compile Include="Models\AdminDashboardStatistics.cs" />
     <Compile Include="Helpers\UserValidationHelper.cs" />
     <Compile Include="Data\Mock\MockListingDataProvider.cs" />
     <Compile Include="Data\Mock\MockVehicleCatalog.cs" />
     <Compile Include="Data\Mock\InMemoryListingStore.cs" />
     <Compile Include="Data\Mock\InMemoryFavoriteStore.cs" />
     <Compile Include="Data\Mock\InMemoryUserStore.cs" />
+    <Compile Include="Data\Mock\PreviewAppContext.cs" />
     <Compile Include="UI\Controls\HomeControl.cs">
       <SubType>UserControl</SubType>
     </Compile>
@@ -132,6 +141,12 @@
     <Compile Include="UI\Controls\ProfileControl.Designer.cs">
       <DependentUpon>ProfileControl.cs</DependentUpon>
     </Compile>
+    <Compile Include="UI\Controls\Admin\AdminDashboardControl.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="UI\Controls\Admin\AdminDashboardControl.Designer.cs">
+      <DependentUpon>AdminDashboardControl.cs</DependentUpon>
+    </Compile>
     <Compile Include="UI\Theme\AppTheme.cs" />
     <Compile Include="UI\Theme\BrandVisualHelper.cs" />
     <Compile Include="Program.cs" />
@@ -154,6 +169,9 @@
     <EmbeddedResource Include="EditListingForm.resx">
       <DependentUpon>EditListingForm.cs</DependentUpon>
     </EmbeddedResource>
+    <EmbeddedResource Include="AdminForm.resx">
+      <DependentUpon>AdminForm.cs</DependentUpon>
+    </EmbeddedResource>
     <EmbeddedResource Include="UI\Controls\HomeControl.resx">
       <DependentUpon>HomeControl.cs</DependentUpon>
     </EmbeddedResource>
@@ -168,6 +186,9 @@
     </EmbeddedResource>
     <EmbeddedResource Include="UI\Controls\ProfileControl.resx">
       <DependentUpon>ProfileControl.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="UI\Controls\Admin\AdminDashboardControl.resx">
+      <DependentUpon>AdminDashboardControl.cs</DependentUpon>
     </EmbeddedResource>
     <EmbeddedResource Include="Properties\Resources.resx">
       <Generator>ResXFileCodeGenerator</Generator>

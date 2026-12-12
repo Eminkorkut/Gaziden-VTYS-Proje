@@ -15,8 +15,11 @@ namespace Gaziden_VTYS_Proje
         private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
 
         private readonly bool _isPreviewMode;
-        private readonly InMemoryUserStore _userStore = new InMemoryUserStore();
-        private readonly InMemoryListingStore _listingStore = new InMemoryListingStore();
+        private readonly PreviewAppContext _appContext;
+        private readonly bool _ownsAppContext;
+        private readonly SessionContext _sessionContext;
+        private readonly InMemoryUserStore _userStore;
+        private readonly InMemoryListingStore _listingStore;
         private readonly InMemoryFavoriteStore _favoriteStore;
         private readonly Font _navFontActive = new Font(AppTheme.FontFamilySemibold, 10F, FontStyle.Bold);
         private readonly Font _navFontRegular = new Font(AppTheme.FontFamily, 10F, FontStyle.Regular);
@@ -30,6 +33,11 @@ namespace Gaziden_VTYS_Proje
         private bool _isCreateOpen;
         private bool _isEditOpen;
         private bool _bypassCloseGuard;
+
+        public SessionContext Session
+        {
+            get { return _sessionContext; }
+        }
 
         public InMemoryUserStore UserStore
         {
@@ -52,9 +60,29 @@ namespace Gaziden_VTYS_Proje
         }
 
         public MainForm(bool isPreviewMode)
+            : this(null, new SessionContext(MockListingDataProvider.PreviewUserId, UserRole.User, isPreviewMode))
         {
-            _isPreviewMode = isPreviewMode;
-            _favoriteStore = new InMemoryFavoriteStore(_listingStore);
+        }
+
+        public MainForm(PreviewAppContext appContext, SessionContext sessionContext)
+        {
+            _sessionContext = sessionContext ?? SessionContext.CreatePreviewUserSession(MockListingDataProvider.PreviewUserId);
+            _isPreviewMode = _sessionContext.IsPreviewSession;
+
+            if (appContext != null)
+            {
+                _appContext = appContext;
+                _ownsAppContext = false;
+            }
+            else
+            {
+                _appContext = new PreviewAppContext();
+                _ownsAppContext = true;
+            }
+
+            _userStore = _appContext.UserStore;
+            _listingStore = _appContext.ListingStore;
+            _favoriteStore = _appContext.FavoriteStore;
 
             InitializeComponent();
             ApplyTheme();
@@ -409,8 +437,10 @@ namespace Gaziden_VTYS_Proje
 
             _navFontActive.Dispose();
             _navFontRegular.Dispose();
-            _favoriteStore.Dispose();
-            _listingStore.Dispose();
+            if (_ownsAppContext && _appContext != null)
+            {
+                _appContext.Dispose();
+            }
         }
 
         private void ListingStore_ListingsChanged(object sender, EventArgs e)

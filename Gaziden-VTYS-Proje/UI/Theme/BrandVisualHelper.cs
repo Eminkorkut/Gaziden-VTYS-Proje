@@ -573,6 +573,59 @@ namespace Gaziden_VTYS_Proje.UI.Theme
                         g.DrawEllipse(pen, x + (w * 0.08f), y + (h * 0.08f), w * 0.62f, h * 0.62f);
                         g.DrawLine(pen, x + (w * 0.60f), y + (h * 0.60f), x + (w * 0.92f), y + (h * 0.92f));
                         break;
+
+                    case "shield":
+                        g.DrawPolygon(pen, new[]
+                        {
+                            new PointF(x + (w * 0.50f), y + (h * 0.04f)),
+                            new PointF(x + (w * 0.90f), y + (h * 0.22f)),
+                            new PointF(x + (w * 0.84f), y + (h * 0.64f)),
+                            new PointF(x + (w * 0.50f), y + (h * 0.94f)),
+                            new PointF(x + (w * 0.16f), y + (h * 0.64f)),
+                            new PointF(x + (w * 0.10f), y + (h * 0.22f))
+                        });
+                        g.DrawLines(pen, new[]
+                        {
+                            new PointF(x + (w * 0.34f), y + (h * 0.50f)),
+                            new PointF(x + (w * 0.46f), y + (h * 0.62f)),
+                            new PointF(x + (w * 0.68f), y + (h * 0.38f))
+                        });
+                        break;
+
+                    case "dashboard":
+                        g.DrawRectangle(pen, x + (w * 0.08f), y + (h * 0.08f), w * 0.36f, h * 0.36f);
+                        g.DrawRectangle(pen, x + (w * 0.56f), y + (h * 0.08f), w * 0.36f, h * 0.36f);
+                        g.DrawRectangle(pen, x + (w * 0.08f), y + (h * 0.56f), w * 0.36f, h * 0.36f);
+                        g.DrawRectangle(pen, x + (w * 0.56f), y + (h * 0.56f), w * 0.36f, h * 0.36f);
+                        break;
+
+                    case "users":
+                        g.DrawEllipse(pen, x + (w * 0.14f), y + (h * 0.12f), w * 0.34f, h * 0.34f);
+                        g.DrawArc(pen, x + (w * 0.02f), y + (h * 0.54f), w * 0.58f, h * 0.46f, 180f, 180f);
+                        g.DrawEllipse(pen, x + (w * 0.56f), y + (h * 0.18f), w * 0.28f, h * 0.28f);
+                        g.DrawArc(pen, x + (w * 0.52f), y + (h * 0.58f), w * 0.44f, h * 0.40f, 180f, 180f);
+                        break;
+
+                    case "vehicles":
+                        DrawMiniCarIcon(g, bounds, color);
+                        break;
+
+                    case "reports":
+                        g.DrawLine(pen, x + (w * 0.10f), y + (h * 0.88f), x + (w * 0.92f), y + (h * 0.88f));
+                        g.DrawRectangle(pen, x + (w * 0.16f), y + (h * 0.52f), w * 0.16f, h * 0.36f);
+                        g.DrawRectangle(pen, x + (w * 0.44f), y + (h * 0.28f), w * 0.16f, h * 0.60f);
+                        g.DrawRectangle(pen, x + (w * 0.72f), y + (h * 0.14f), w * 0.16f, h * 0.74f);
+                        break;
+
+                    case "refresh":
+                        g.DrawArc(pen, x + (w * 0.12f), y + (h * 0.12f), w * 0.76f, h * 0.76f, 35f, 290f);
+                        g.DrawLines(pen, new[]
+                        {
+                            new PointF(x + (w * 0.68f), y + (h * 0.12f)),
+                            new PointF(x + (w * 0.86f), y + (h * 0.20f)),
+                            new PointF(x + (w * 0.76f), y + (h * 0.38f))
+                        });
+                        break;
                 }
             }
         }

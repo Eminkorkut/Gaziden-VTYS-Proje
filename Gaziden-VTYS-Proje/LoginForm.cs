@@ -1,6 +1,8 @@
 using System;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
+using Gaziden_VTYS_Proje.Data.Mock;
+using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.UI.Theme;
 
 namespace Gaziden_VTYS_Proje
@@ -17,8 +19,16 @@ namespace Gaziden_VTYS_Proje
         private bool _passwordHasError;
         private bool _isRegisterOpen;
 #if DEBUG
+        private readonly PreviewAppContext _previewAppContext = new PreviewAppContext();
         private bool _isMainPreviewOpen;
+        private bool _isAdminPreviewOpen;
         private LinkLabel _lnkPreviewMain;
+        private LinkLabel _lnkPreviewAdmin;
+
+        public PreviewAppContext PreviewContext
+        {
+            get { return _previewAppContext; }
+        }
 #endif
 
         public LoginForm()
@@ -268,24 +278,55 @@ namespace Gaziden_VTYS_Proje
 #if DEBUG
         private void InitializeDebugPreviewLink()
         {
+            FlowLayoutPanel pnlDebugLinks = new FlowLayoutPanel();
+            pnlDebugLinks.Name = "pnlDebugPreviewLinks";
+            pnlDebugLinks.AutoSize = true;
+            pnlDebugLinks.Anchor = AnchorStyles.None;
+            pnlDebugLinks.FlowDirection = FlowDirection.LeftToRight;
+            pnlDebugLinks.WrapContents = false;
+            pnlDebugLinks.Margin = new Padding(0, 10, 0, 0);
+
             _lnkPreviewMain = new LinkLabel();
             _lnkPreviewMain.Name = "lnkPreviewMain";
             _lnkPreviewMain.Text = "Ana Sayfayı Önizle (DEBUG)";
             _lnkPreviewMain.AutoSize = true;
-            _lnkPreviewMain.Anchor = AnchorStyles.None;
             _lnkPreviewMain.Cursor = Cursors.Hand;
-            _lnkPreviewMain.Font = new System.Drawing.Font(AppTheme.FontFamily, 8.75F, System.Drawing.FontStyle.Regular);
+            _lnkPreviewMain.Font = new System.Drawing.Font(AppTheme.FontFamily, 8.5F, System.Drawing.FontStyle.Regular);
             _lnkPreviewMain.LinkBehavior = LinkBehavior.HoverUnderline;
             _lnkPreviewMain.LinkColor = AppTheme.TextSecondary;
             _lnkPreviewMain.ActiveLinkColor = AppTheme.Dark;
             _lnkPreviewMain.VisitedLinkColor = AppTheme.TextSecondary;
-            _lnkPreviewMain.Margin = new Padding(0, 10, 0, 0);
+            _lnkPreviewMain.Margin = new Padding(0, 0, 10, 0);
             _lnkPreviewMain.LinkClicked += LnkPreviewMain_LinkClicked;
+
+            Label lblDebugSep = new Label();
+            lblDebugSep.Text = "|";
+            lblDebugSep.AutoSize = true;
+            lblDebugSep.ForeColor = AppTheme.Border;
+            lblDebugSep.Font = new System.Drawing.Font(AppTheme.FontFamily, 8.5F, System.Drawing.FontStyle.Regular);
+            lblDebugSep.Margin = new Padding(0, 0, 10, 0);
+
+            _lnkPreviewAdmin = new LinkLabel();
+            _lnkPreviewAdmin.Name = "lnkPreviewAdmin";
+            _lnkPreviewAdmin.Text = "Yönetici Panelini Önizle (DEBUG)";
+            _lnkPreviewAdmin.AutoSize = true;
+            _lnkPreviewAdmin.Cursor = Cursors.Hand;
+            _lnkPreviewAdmin.Font = new System.Drawing.Font(AppTheme.FontFamily, 8.5F, System.Drawing.FontStyle.Regular);
+            _lnkPreviewAdmin.LinkBehavior = LinkBehavior.HoverUnderline;
+            _lnkPreviewAdmin.LinkColor = AppTheme.Dark;
+            _lnkPreviewAdmin.ActiveLinkColor = AppTheme.TextPrimary;
+            _lnkPreviewAdmin.VisitedLinkColor = AppTheme.Dark;
+            _lnkPreviewAdmin.Margin = new Padding(0);
+            _lnkPreviewAdmin.LinkClicked += LnkPreviewAdmin_LinkClicked;
+
+            pnlDebugLinks.Controls.Add(_lnkPreviewMain);
+            pnlDebugLinks.Controls.Add(lblDebugSep);
+            pnlDebugLinks.Controls.Add(_lnkPreviewAdmin);
 
             int rowIndex = tlpForm.RowCount;
             tlpForm.RowCount = rowIndex + 1;
             tlpForm.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            tlpForm.Controls.Add(_lnkPreviewMain, 0, rowIndex);
+            tlpForm.Controls.Add(pnlDebugLinks, 0, rowIndex);
         }
 
         private void LnkPreviewMain_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
@@ -293,9 +334,14 @@ namespace Gaziden_VTYS_Proje
             OpenMainFormPreview();
         }
 
+        private void LnkPreviewAdmin_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
+        {
+            OpenAdminFormPreview();
+        }
+
         private void OpenMainFormPreview()
         {
-            if (_isMainPreviewOpen || _isRegisterOpen)
+            if (_isMainPreviewOpen || _isAdminPreviewOpen || _isRegisterOpen)
             {
                 return;
             }
@@ -305,7 +351,8 @@ namespace Gaziden_VTYS_Proje
             {
                 Hide();
 
-                using (MainForm mainForm = new MainForm(isPreviewMode: true))
+                SessionContext userSession = SessionContext.CreatePreviewUserSession(MockListingDataProvider.PreviewUserId);
+                using (MainForm mainForm = new MainForm(_previewAppContext, userSession))
                 {
                     mainForm.ShowDialog();
                 }
@@ -320,6 +367,42 @@ namespace Gaziden_VTYS_Proje
                     txtEmail.Focus();
                 }
             }
+        }
+
+        private void OpenAdminFormPreview()
+        {
+            if (_isAdminPreviewOpen || _isMainPreviewOpen || _isRegisterOpen)
+            {
+                return;
+            }
+
+            _isAdminPreviewOpen = true;
+            try
+            {
+                Hide();
+
+                SessionContext adminSession = SessionContext.CreatePreviewAdminSession(InMemoryUserStore.PreviewAdminUserId);
+                using (AdminForm adminForm = new AdminForm(_previewAppContext, adminSession))
+                {
+                    adminForm.ShowDialog();
+                }
+            }
+            finally
+            {
+                _isAdminPreviewOpen = false;
+                if (!IsDisposed)
+                {
+                    Show();
+                    Activate();
+                    txtEmail.Focus();
+                }
+            }
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            base.OnFormClosed(e);
+            _previewAppContext.Dispose();
         }
 #endif
 

@@ -41,6 +41,10 @@ namespace Gaziden_VTYS_Proje.Data.Mock
             SeedSingleFavorite(userId, 1051, now.AddDays(-5));
             SeedSingleFavorite(userId, 1052, now.AddDays(-8));
 
+            // İkinci kullanıcının favorileri (toplam favori ilişkisi != benzersiz ilan sayısı ayrımını doğrulamak için)
+            SeedSingleFavorite(2, 1001, now.AddDays(-3));
+            SeedSingleFavorite(2, 1004, now.AddDays(-4));
+
             SyncAllPreviewProjections();
         }
 
@@ -70,6 +74,11 @@ namespace Gaziden_VTYS_Proje.Data.Mock
                 .Where(x => x.UserId == userId && _listingStore.GetById(x.ListingId) != null)
                 .ToList()
                 .AsReadOnly();
+        }
+
+        public int GetTotalFavoriteCount()
+        {
+            return _favorites.Count(x => _listingStore.GetById(x.ListingId) != null);
         }
 
         public bool IsFavorite(int userId, int listingId)

@@ -11,6 +11,8 @@ namespace Gaziden_VTYS_Proje.Data.Mock
     /// </summary>
     public class InMemoryUserStore
     {
+        public const int PreviewAdminUserId = 100;
+
         private readonly Dictionary<int, UserPreviewModel> _users = new Dictionary<int, UserPreviewModel>();
 
         public int CurrentUserId { get; private set; }
@@ -62,6 +64,77 @@ namespace Gaziden_VTYS_Proje.Data.Mock
                     UpdatedAt = null
                 };
             }
+
+            // Mevcut örnek ilan sahipleriyle tutarlı sentetik kullanıcılar (10, 11, 12)
+            if (!_users.ContainsKey(10))
+            {
+                _users[10] = new UserPreviewModel
+                {
+                    Id = 10,
+                    FirstName = "Kerem",
+                    LastName = "Aydın",
+                    Email = "kerem.aydin@example.com",
+                    Phone = "0500 000 10 10",
+                    Role = UserRole.User,
+                    AccountStatusText = "Önizleme Hesabı",
+                    CreatedAt = new DateTime(2024, 3, 22),
+                    UpdatedAt = null
+                };
+            }
+
+            if (!_users.ContainsKey(11))
+            {
+                _users[11] = new UserPreviewModel
+                {
+                    Id = 11,
+                    FirstName = "Zeynep",
+                    LastName = "Karahan",
+                    Email = "zeynep.karahan@example.com",
+                    Phone = "0500 000 10 11",
+                    Role = UserRole.User,
+                    AccountStatusText = "Önizleme Hesabı",
+                    CreatedAt = new DateTime(2025, 6, 14),
+                    UpdatedAt = null
+                };
+            }
+
+            if (!_users.ContainsKey(12))
+            {
+                _users[12] = new UserPreviewModel
+                {
+                    Id = 12,
+                    FirstName = "Burak",
+                    LastName = "Çelik",
+                    Email = "burak.celik@example.com",
+                    Phone = "0500 000 10 12",
+                    Role = UserRole.User,
+                    AccountStatusText = "Önizleme Hesabı",
+                    CreatedAt = new DateTime(2026, 2, 19),
+                    UpdatedAt = null
+                };
+            }
+
+            // Yönetici önizleme hesabı (sabit şifre içermez)
+            if (!_users.ContainsKey(PreviewAdminUserId))
+            {
+                _users[PreviewAdminUserId] = new UserPreviewModel
+                {
+                    Id = PreviewAdminUserId,
+                    FirstName = "Ahmet",
+                    LastName = "Yılmaz",
+                    Email = "admin@example.com",
+                    Phone = "0500 000 01 00",
+                    Role = UserRole.Admin,
+                    AccountStatusText = "Önizleme Yönetici Hesabı",
+                    CreatedAt = new DateTime(2022, 5, 1),
+                    UpdatedAt = null
+                };
+            }
+        }
+
+        public IReadOnlyList<UserPreviewModel> GetAllUsers()
+        {
+            return _users.Values.ToList().AsReadOnly();
         }
 
         public UserPreviewModel GetCurrentUser()
