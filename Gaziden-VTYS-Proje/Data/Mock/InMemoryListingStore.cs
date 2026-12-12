@@ -7,24 +7,44 @@ using Gaziden_VTYS_Proje.Models;
 namespace Gaziden_VTYS_Proje.Data.Mock
 {
     /// <summary>
-    /// Mevcut önizleme oturumu boyunca ilan koleksiyonunu ortak bellek üzerinden yöneten geçici veri deposudur.
+    /// Mevcut önizleme oturumu boyunca ilan koleksiyonunu, sahipliği ve durum geçişlerini ortak bellek üzerinden yönetir.
     /// </summary>
     public class InMemoryListingStore : IDisposable
     {
         private readonly List<ListingPreviewModel> _previews = new List<ListingPreviewModel>();
         private readonly Dictionary<int, ListingDetailModel> _details = new Dictionary<int, ListingDetailModel>();
-        private readonly List<Image> _ownedImages = new List<Image>();
+        private readonly Dictionary<int, List<Image>> _ownedImagesByListing = new Dictionary<int, List<Image>>();
         private int _nextId;
         private bool _disposed;
 
+        public int CurrentUserId { get; private set; }
+
         public event EventHandler<ListingPreviewModel> ListingAdded;
+        public event EventHandler<int> ListingStatusChanged;
+        public event EventHandler<int> ListingDeleted;
+        public event EventHandler ListingsChanged;
 
         public InMemoryListingStore()
+            : this(MockListingDataProvider.PreviewUserId)
         {
+        }
+
+        public InMemoryListingStore(int currentUserId)
+        {
+            CurrentUserId = currentUserId;
+
             List<ListingPreviewModel> initialListings = MockListingDataProvider.GetSampleListings();
+            int fallbackOwnerId = 10;
             foreach (ListingPreviewModel preview in initialListings)
             {
+                if (preview.OwnerId == 0)
+                {
+                    preview.OwnerId = fallbackOwnerId++;
+                }
+
+                preview.Status = ListingStatus.Active;
                 _previews.Add(preview);
+
                 ListingDetailModel detail = MockListingDataProvider.GetDetailById(preview.Id, preview);
                 if (detail != null)
                 {
@@ -32,17 +52,50 @@ namespace Gaziden_VTYS_Proje.Data.Mock
                 }
             }
 
+            // Mevcut önizleme kullanıcısı için Pasif ve Satıldı yönetim örnekleri
+            foreach (ListingPreviewModel ownerExtra in MockListingDataProvider.GetSampleOwnerManagementListings())
+            {
+                ownerExtra.OwnerId = CurrentUserId;
+                _previews.Add(ownerExtra);
+
+                ListingDetailModel detail = MockListingDataProvider.GetDetailById(ownerExtra.Id, ownerExtra);
+                if (detail != null)
+                {
+                    _details[ownerExtra.Id] = detail;
+                }
+            }
+
             _nextId = _previews.Count > 0 ? _previews.Max(x => x.Id) + 1 : 1001;
         }
 
-        public IReadOnlyList<ListingPreviewModel> GetAllPreviews()
+        public IReadOnlyList<ListingPreviewModel> GetAll()
         {
             return _previews.AsReadOnly();
         }
 
-        public ListingPreviewModel GetPreviewById(int listingId)
+        public IReadOnlyList<ListingPreviewModel> GetAllPreviews()
+        {
+            return GetAll();
+        }
+
+        public IReadOnlyList<ListingPreviewModel> GetActiveListings()
+        {
+            return _previews.Where(x => x.Status == ListingStatus.Active).ToList().AsReadOnly();
+        }
+
+        public IReadOnlyList<ListingPreviewModel> GetByOwnerId(int ownerId)
+        {
+            return _previews.Where(x => x.OwnerId == ownerId).ToList().AsReadOnly();
+        }
+
+        public ListingPreviewModel GetById(int listingId)
         {
             return _previews.FirstOrDefault(x => x.Id == listingId);
+        }
+
+        public ListingPreviewModel GetPreviewById(int listingId)
+        {
+            return GetById(listingId);
         }
 
         public ListingDetailModel GetDetailById(int listingId)
@@ -66,11 +119,12 @@ namespace Gaziden_VTYS_Proje.Data.Mock
             int assignedId = _nextId++;
             ListingDraftPhotoItem coverItem = draft.GetCoverPhoto();
 
-            // Kapak fotoğrafını başa alarak galeri görsellerini aktar
+            List<Image> ownedForThisListing = new List<Image>();
             List<ListingGalleryImageModel> gallery = new List<ListingGalleryImageModel>();
+
             if (coverItem != null && coverItem.DisplayImage != null)
             {
-                _ownedImages.Add(coverItem.DisplayImage);
+                ownedForThisListing.Add(coverItem.DisplayImage);
                 gallery.Add(new ListingGalleryImageModel
                 {
                     PerspectiveKey = "local",
@@ -88,7 +142,7 @@ namespace Gaziden_VTYS_Proje.Data.Mock
 
                 if (photo.DisplayImage != null)
                 {
-                    _ownedImages.Add(photo.DisplayImage);
+                    ownedForThisListing.Add(photo.DisplayImage);
                     gallery.Add(new ListingGalleryImageModel
                     {
                         PerspectiveKey = "local",
@@ -98,11 +152,15 @@ namespace Gaziden_VTYS_Proje.Data.Mock
                 }
             }
 
-            // Taslak fotoğraf öğelerinden DisplayImage sahipliğini devral (yalnızca thumbnail serbest bırakılır)
             foreach (ListingDraftPhotoItem photo in draft.Photos)
             {
                 photo.DisplayImage = null;
                 photo.DisposeThumbnailOnly();
+            }
+
+            if (ownedForThisListing.Count > 0)
+            {
+                _ownedImagesByListing[assignedId] = ownedForThisListing;
             }
 
             ListingPreviewModel preview = new ListingPreviewModel
@@ -119,6 +177,8 @@ namespace Gaziden_VTYS_Proje.Data.Mock
                 City = draft.City,
                 ListingDate = DateTime.Today,
                 IsFavorite = false,
+                OwnerId = CurrentUserId,
+                Status = ListingStatus.Active,
                 CoverImage = gallery.Count > 0 ? gallery[0].LocalImage : null
             };
 
@@ -149,13 +209,120 @@ namespace Gaziden_VTYS_Proje.Data.Mock
             _previews.Insert(0, preview);
             _details[assignedId] = detail;
 
-            EventHandler<ListingPreviewModel> handler = ListingAdded;
-            if (handler != null)
+            EventHandler<ListingPreviewModel> addedHandler = ListingAdded;
+            if (addedHandler != null)
             {
-                handler(this, preview);
+                addedHandler(this, preview);
             }
 
+            RaiseListingsChanged();
             return detail;
+        }
+
+        public bool ChangeStatus(int listingId, int actorUserId, ListingStatus newStatus, out string errorMessage)
+        {
+            errorMessage = null;
+
+            ListingPreviewModel listing = GetById(listingId);
+            if (listing == null)
+            {
+                errorMessage = "İlan bulunamadı.";
+                return false;
+            }
+
+            if (listing.OwnerId != actorUserId)
+            {
+                errorMessage = "Bu ilanın durumunu değiştirme yetkiniz bulunmamaktadır.";
+                return false;
+            }
+
+            if (listing.Status == newStatus)
+            {
+                errorMessage = "İlan zaten seçilen durumda.";
+                return false;
+            }
+
+            if (listing.Status == ListingStatus.Sold)
+            {
+                errorMessage = "Satıldı olarak işaretlenen bir ilanın durumu değiştirilemez.";
+                return false;
+            }
+
+            bool isAllowedTransition =
+                (listing.Status == ListingStatus.Active && (newStatus == ListingStatus.Inactive || newStatus == ListingStatus.Sold)) ||
+                (listing.Status == ListingStatus.Inactive && (newStatus == ListingStatus.Active || newStatus == ListingStatus.Sold));
+
+            if (!isAllowedTransition)
+            {
+                errorMessage = "Geçersiz ilan durum geçişi.";
+                return false;
+            }
+
+            listing.Status = newStatus;
+
+            EventHandler<int> statusHandler = ListingStatusChanged;
+            if (statusHandler != null)
+            {
+                statusHandler(this, listingId);
+            }
+
+            RaiseListingsChanged();
+            return true;
+        }
+
+        public bool Delete(int listingId, int actorUserId, out string errorMessage)
+        {
+            errorMessage = null;
+
+            ListingPreviewModel listing = GetById(listingId);
+            if (listing == null)
+            {
+                errorMessage = "Silinecek ilan bulunamadı.";
+                return false;
+            }
+
+            if (listing.OwnerId != actorUserId)
+            {
+                errorMessage = "Bu ilanı silme yetkiniz bulunmamaktadır.";
+                return false;
+            }
+
+            listing.IsFavorite = false;
+            listing.CoverImage = null;
+
+            _previews.Remove(listing);
+            _details.Remove(listingId);
+
+            List<Image> ownedImages;
+            if (_ownedImagesByListing.TryGetValue(listingId, out ownedImages))
+            {
+                foreach (Image img in ownedImages)
+                {
+                    if (img != null)
+                    {
+                        img.Dispose();
+                    }
+                }
+                _ownedImagesByListing.Remove(listingId);
+            }
+
+            EventHandler<int> deletedHandler = ListingDeleted;
+            if (deletedHandler != null)
+            {
+                deletedHandler(this, listingId);
+            }
+
+            RaiseListingsChanged();
+            return true;
+        }
+
+        private void RaiseListingsChanged()
+        {
+            EventHandler handler = ListingsChanged;
+            if (handler != null)
+            {
+                handler(this, EventArgs.Empty);
+            }
         }
 
         public void Dispose()
@@ -166,15 +333,18 @@ namespace Gaziden_VTYS_Proje.Data.Mock
             }
 
             _disposed = true;
-            foreach (Image img in _ownedImages)
+            foreach (List<Image> list in _ownedImagesByListing.Values)
             {
-                if (img != null)
+                foreach (Image img in list)
                 {
-                    img.Dispose();
+                    if (img != null)
+                    {
+                        img.Dispose();
+                    }
                 }
             }
 
-            _ownedImages.Clear();
+            _ownedImagesByListing.Clear();
             _previews.Clear();
             _details.Clear();
         }

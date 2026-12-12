@@ -19,6 +19,7 @@ namespace Gaziden_VTYS_Proje
         private readonly Font _navFontActive = new Font(AppTheme.FontFamilySemibold, 10F, FontStyle.Bold);
         private readonly Font _navFontRegular = new Font(AppTheme.FontFamily, 10F, FontStyle.Regular);
         private HomeControl _homeControl;
+        private MyListingsControl _myListingsControl;
         private UserControl _activeControl;
         private Button _activeNavButton;
         private bool _isDetailOpen;
@@ -45,6 +46,8 @@ namespace Gaziden_VTYS_Proje
             BrandVisualHelper.EnableDoubleBuffering(pnlHeader);
             BrandVisualHelper.EnableDoubleBuffering(pnlSidebar);
             BrandVisualHelper.EnableDoubleBuffering(pnlContent);
+
+            _listingStore.ListingsChanged += ListingStore_ListingsChanged;
         }
 
         private void ApplyTheme()
@@ -160,6 +163,26 @@ namespace Gaziden_VTYS_Proje
             SetActiveNavigationButton(btnHome);
         }
 
+        public void NavigateToMyListings()
+        {
+            if (_myListingsControl == null || _myListingsControl.IsDisposed)
+            {
+                _myListingsControl = new MyListingsControl();
+                _myListingsControl.Dock = DockStyle.Fill;
+                _myListingsControl.SetListingStore(_listingStore);
+                _myListingsControl.CreateListingRequested += MyListingsControl_CreateListingRequested;
+                _myListingsControl.ViewListingRequested += MyListingsControl_ViewListingRequested;
+                _myListingsControl.EditListingRequested += MyListingsControl_EditListingRequested;
+            }
+            else
+            {
+                _myListingsControl.RefreshData();
+            }
+
+            ShowContentControl(_myListingsControl);
+            SetActiveNavigationButton(btnMyListings);
+        }
+
         private void ShowContentControl(UserControl targetControl)
         {
             if (targetControl == null || _activeControl == targetControl)
@@ -173,7 +196,7 @@ namespace Gaziden_VTYS_Proje
                 if (_activeControl != null)
                 {
                     pnlContent.Controls.Remove(_activeControl);
-                    if (_activeControl != _homeControl)
+                    if (_activeControl != _homeControl && _activeControl != _myListingsControl)
                     {
                         _activeControl.Dispose();
                     }
@@ -212,6 +235,8 @@ namespace Gaziden_VTYS_Proje
 
         private void CleanupActiveControls()
         {
+            _listingStore.ListingsChanged -= ListingStore_ListingsChanged;
+
             if (_homeControl != null)
             {
                 _homeControl.ListingSelected -= HomeControl_ListingSelected;
@@ -223,6 +248,18 @@ namespace Gaziden_VTYS_Proje
                 _homeControl = null;
             }
 
+            if (_myListingsControl != null)
+            {
+                _myListingsControl.CreateListingRequested -= MyListingsControl_CreateListingRequested;
+                _myListingsControl.ViewListingRequested -= MyListingsControl_ViewListingRequested;
+                _myListingsControl.EditListingRequested -= MyListingsControl_EditListingRequested;
+                if (!_myListingsControl.IsDisposed)
+                {
+                    _myListingsControl.Dispose();
+                }
+                _myListingsControl = null;
+            }
+
             if (_activeControl != null && !_activeControl.IsDisposed)
             {
                 _activeControl.Dispose();
@@ -232,6 +269,38 @@ namespace Gaziden_VTYS_Proje
             _navFontActive.Dispose();
             _navFontRegular.Dispose();
             _listingStore.Dispose();
+        }
+
+        private void ListingStore_ListingsChanged(object sender, EventArgs e)
+        {
+            if (_homeControl != null && !_homeControl.IsDisposed)
+            {
+                _homeControl.RefreshFromStore(null);
+            }
+
+            if (_myListingsControl != null && !_myListingsControl.IsDisposed)
+            {
+                _myListingsControl.RefreshData();
+            }
+        }
+
+        private void MyListingsControl_CreateListingRequested(object sender, EventArgs e)
+        {
+            OpenCreateListingForm();
+        }
+
+        private void MyListingsControl_ViewListingRequested(object sender, int listingId)
+        {
+            OpenListingDetailById(listingId);
+        }
+
+        private void MyListingsControl_EditListingRequested(object sender, int listingId)
+        {
+            MessageBox.Show(
+                "İlan düzenleme ekranı bir sonraki geliştirme aşamasında etkinleştirilecektir.",
+                "Gaziden",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
         }
 
         private void ExecuteGlobalSearch()
@@ -390,7 +459,7 @@ namespace Gaziden_VTYS_Proje
 
         private void BtnMyListings_Click(object sender, EventArgs e)
         {
-            ShowPlannedFeatureInfo("İlanlarım");
+            NavigateToMyListings();
         }
 
         private void BtnFavorites_Click(object sender, EventArgs e)

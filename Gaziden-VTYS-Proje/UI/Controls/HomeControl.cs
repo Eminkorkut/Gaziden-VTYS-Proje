@@ -120,7 +120,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             try
             {
                 _allListings.Clear();
-                _allListings.AddRange(_listingStore.GetAllPreviews());
+                _allListings.AddRange(_listingStore.GetActiveListings());
 
                 PopulateFilterOptions(preservePrices: true);
                 RestoreComboSelection(cmbBrand, prevBrand);
@@ -180,7 +180,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 _allListings.Clear();
                 if (_listingStore != null)
                 {
-                    _allListings.AddRange(_listingStore.GetAllPreviews());
+                    _allListings.AddRange(_listingStore.GetActiveListings());
                 }
                 else
                 {

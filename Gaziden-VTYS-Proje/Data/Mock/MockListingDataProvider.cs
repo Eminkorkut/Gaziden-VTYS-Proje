@@ -10,6 +10,8 @@ namespace Gaziden_VTYS_Proje.Data.Mock
     /// </summary>
     public static class MockListingDataProvider
     {
+        public const int PreviewUserId = 1;
+
         public static List<ListingPreviewModel> GetSampleListings()
         {
             DateTime today = DateTime.Today;
@@ -29,7 +31,9 @@ namespace Gaziden_VTYS_Proje.Data.Mock
                     Transmission = "Otomatik",
                     City = "Ankara",
                     ListingDate = today.AddDays(-1),
-                    IsFavorite = true
+                    IsFavorite = true,
+                    OwnerId = PreviewUserId,
+                    Status = ListingStatus.Active
                 },
                 new ListingPreviewModel
                 {
@@ -44,7 +48,9 @@ namespace Gaziden_VTYS_Proje.Data.Mock
                     Transmission = "Otomatik",
                     City = "İstanbul",
                     ListingDate = today.AddDays(-3),
-                    IsFavorite = false
+                    IsFavorite = false,
+                    OwnerId = 2,
+                    Status = ListingStatus.Active
                 },
                 new ListingPreviewModel
                 {
@@ -59,7 +65,9 @@ namespace Gaziden_VTYS_Proje.Data.Mock
                     Transmission = "Otomatik",
                     City = "İzmir",
                     ListingDate = today,
-                    IsFavorite = false
+                    IsFavorite = false,
+                    OwnerId = PreviewUserId,
+                    Status = ListingStatus.Active
                 },
                 new ListingPreviewModel
                 {
@@ -259,9 +267,54 @@ namespace Gaziden_VTYS_Proje.Data.Mock
             };
         }
 
+        public static List<ListingPreviewModel> GetSampleOwnerManagementListings()
+        {
+            DateTime today = DateTime.Today;
+
+            return new List<ListingPreviewModel>
+            {
+                new ListingPreviewModel
+                {
+                    Id = 1051,
+                    Title = "Geçici Yayından Kaldırılmış Ford Fiesta 1.0 EcoBoost",
+                    Brand = "Ford",
+                    Model = "Fiesta",
+                    ModelYear = 2020,
+                    Mileage = 64000,
+                    Price = 795000m,
+                    FuelType = "Benzin",
+                    Transmission = "Otomatik",
+                    City = "Ankara",
+                    ListingDate = today.AddDays(-14),
+                    IsFavorite = false,
+                    OwnerId = PreviewUserId,
+                    Status = ListingStatus.Inactive
+                },
+                new ListingPreviewModel
+                {
+                    Id = 1052,
+                    Title = "Bakımlı Şehir İçi Opel Corsa 1.2 Edition",
+                    Brand = "Opel",
+                    Model = "Corsa",
+                    ModelYear = 2021,
+                    Mileage = 49000,
+                    Price = 860000m,
+                    FuelType = "Benzin",
+                    Transmission = "Otomatik",
+                    City = "İzmir",
+                    ListingDate = today.AddDays(-21),
+                    IsFavorite = false,
+                    OwnerId = PreviewUserId,
+                    Status = ListingStatus.Sold
+                }
+            };
+        }
+
         public static ListingDetailModel GetDetailById(int listingId, ListingPreviewModel previewOverride = null)
         {
-            ListingPreviewModel preview = previewOverride ?? GetSampleListings().FirstOrDefault(x => x.Id == listingId);
+            ListingPreviewModel preview = previewOverride
+                ?? GetSampleListings().FirstOrDefault(x => x.Id == listingId)
+                ?? GetSampleOwnerManagementListings().FirstOrDefault(x => x.Id == listingId);
             if (preview == null)
             {
                 return null;
@@ -611,6 +664,46 @@ namespace Gaziden_VTYS_Proje.Data.Mock
                     SellerType = "Bireysel Satıcı",
                     SellerPhone = "0500 000 10 16",
                     SellerMembershipDate = new DateTime(2019, 11, 30),
+                    GalleryImages = CreateDefaultGallery()
+                },
+                [1051] = new ListingDetailModel
+                {
+                    TrimLevel = "1.0 EcoBoost Style",
+                    District = "Çankaya",
+                    BodyType = "Hatchback",
+                    Color = "Mavi",
+                    VehicleCondition = "İkinci El",
+                    EngineDisplacementCc = 998,
+                    EnginePowerHp = 100,
+                    DriveType = "Önden Çekiş",
+                    HasHeavyDamageRecord = false,
+                    IsExchangeAvailable = false,
+                    HasWarranty = false,
+                    Description = "Kullanıcı yönetim ekranında Pasif ilan durumunu göstermek için oluşturulmuş sentetik önizleme ilanıdır.",
+                    SellerName = "Misafir Kullanıcı (Önizleme)",
+                    SellerType = "Bireysel Satıcı",
+                    SellerPhone = "0500 000 99 00",
+                    SellerMembershipDate = new DateTime(2023, 1, 15),
+                    GalleryImages = CreateDefaultGallery()
+                },
+                [1052] = new ListingDetailModel
+                {
+                    TrimLevel = "1.2 Edition",
+                    District = "Bornova",
+                    BodyType = "Hatchback",
+                    Color = "Beyaz",
+                    VehicleCondition = "İkinci El",
+                    EngineDisplacementCc = 1199,
+                    EnginePowerHp = 100,
+                    DriveType = "Önden Çekiş",
+                    HasHeavyDamageRecord = false,
+                    IsExchangeAvailable = false,
+                    HasWarranty = false,
+                    Description = "Kullanıcı yönetim ekranında Satıldı durumunu göstermek için oluşturulmuş sentetik önizleme ilanıdır.",
+                    SellerName = "Misafir Kullanıcı (Önizleme)",
+                    SellerType = "Bireysel Satıcı",
+                    SellerPhone = "0500 000 99 00",
+                    SellerMembershipDate = new DateTime(2023, 1, 15),
                     GalleryImages = CreateDefaultGallery()
                 }
             };

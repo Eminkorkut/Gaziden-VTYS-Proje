@@ -20,6 +20,13 @@ namespace Gaziden_VTYS_Proje.Models
         public string City { get; set; }
         public DateTime ListingDate { get; set; }
         public bool IsFavorite { get; set; }
+        public int OwnerId { get; set; }
+        public ListingStatus Status { get; set; }
         public Image CoverImage { get; set; }
+
+        public ListingPreviewModel()
+        {
+            Status = ListingStatus.Active;
+        }
     }
 }

@@ -18,6 +18,7 @@ namespace Gaziden_VTYS_Proje
         private ListingDetailModel _detail;
         private int _currentImageIndex;
         private bool _isPhoneVisible;
+        private Label _lblListingStatus;
 
         public event EventHandler<int> FavoriteStateChanged;
 
@@ -39,6 +40,20 @@ namespace Gaziden_VTYS_Proje
             BrandVisualHelper.EnableDoubleBuffering(pnlSeller);
             BrandVisualHelper.EnableDoubleBuffering(pnlSpecifications);
             BrandVisualHelper.EnableDoubleBuffering(pnlDescription);
+
+            InitializeStatusBadge();
+        }
+
+        private void InitializeStatusBadge()
+        {
+            _lblListingStatus = new Label();
+            _lblListingStatus.Name = "lblListingStatus";
+            _lblListingStatus.AutoSize = true;
+            _lblListingStatus.Font = new Font(AppTheme.FontFamilySemibold, 8.75F, FontStyle.Bold);
+            _lblListingStatus.Margin = new Padding(18, 0, 0, 0);
+            _lblListingStatus.Padding = new Padding(6, 1, 6, 1);
+            _lblListingStatus.Visible = false;
+            flpHeaderMeta.Controls.Add(_lblListingStatus);
         }
 
         public ListingDetailForm(ListingDetailModel detail)
@@ -183,6 +198,8 @@ namespace Gaziden_VTYS_Proje
                 "İlan Tarihi: {0}",
                 preview.ListingDate.ToString("dd.MM.yyyy", TrCulture));
 
+            UpdateStatusBadge(preview.Status);
+
             lblPrice.Text = string.Format(TrCulture, "{0:N0} TL", preview.Price);
 
             PopulateQuickInfoTable(preview);
@@ -195,6 +212,34 @@ namespace Gaziden_VTYS_Proje
             BuildGalleryThumbnails();
             UpdateGalleryDisplay();
             UpdateFavoriteButtonState();
+        }
+
+        private void UpdateStatusBadge(ListingStatus status)
+        {
+            if (_lblListingStatus == null)
+            {
+                return;
+            }
+
+            if (status == ListingStatus.Active)
+            {
+                _lblListingStatus.Visible = false;
+                return;
+            }
+
+            _lblListingStatus.Visible = true;
+            _lblListingStatus.Text = "Durum: " + status.ToTurkishText();
+
+            if (status == ListingStatus.Inactive)
+            {
+                _lblListingStatus.BackColor = AppTheme.Background;
+                _lblListingStatus.ForeColor = AppTheme.TextSecondary;
+            }
+            else if (status == ListingStatus.Sold)
+            {
+                _lblListingStatus.BackColor = AppTheme.Dark;
+                _lblListingStatus.ForeColor = AppTheme.Primary;
+            }
         }
 
         private void PopulateQuickInfoTable(ListingPreviewModel preview)
