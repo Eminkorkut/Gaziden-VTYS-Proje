@@ -94,9 +94,11 @@
     <Compile Include="Models\ListingDraftModel.cs" />
     <Compile Include="Models\ListingStatus.cs" />
     <Compile Include="Models\ListingEditorMode.cs" />
+    <Compile Include="Models\FavoriteListingModel.cs" />
     <Compile Include="Data\Mock\MockListingDataProvider.cs" />
     <Compile Include="Data\Mock\MockVehicleCatalog.cs" />
     <Compile Include="Data\Mock\InMemoryListingStore.cs" />
+    <Compile Include="Data\Mock\InMemoryFavoriteStore.cs" />
     <Compile Include="UI\Controls\HomeControl.cs">
       <SubType>UserControl</SubType>
     </Compile>
@@ -114,6 +116,12 @@
     </Compile>
     <Compile Include="UI\Controls\MyListingsControl.Designer.cs">
       <DependentUpon>MyListingsControl.cs</DependentUpon>
+    </Compile>
+    <Compile Include="UI\Controls\FavoritesControl.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="UI\Controls\FavoritesControl.Designer.cs">
+      <DependentUpon>FavoritesControl.cs</DependentUpon>
     </Compile>
     <Compile Include="UI\Theme\AppTheme.cs" />
     <Compile Include="UI\Theme\BrandVisualHelper.cs" />
@@ -145,6 +153,9 @@
     </EmbeddedResource>
     <EmbeddedResource Include="UI\Controls\MyListingsControl.resx">
       <DependentUpon>MyListingsControl.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="UI\Controls\FavoritesControl.resx">
+      <DependentUpon>FavoritesControl.cs</DependentUpon>
     </EmbeddedResource>
     <EmbeddedResource Include="Properties\Resources.resx">
       <Generator>ResXFileCodeGenerator</Generator>

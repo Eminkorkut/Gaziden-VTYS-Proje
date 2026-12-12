@@ -612,5 +612,229 @@ namespace Gaziden_VTYS_Proje
             DialogResult = DialogResult.Cancel;
             Close();
         }
+
+        private void InitializeComponent()
+        {
+            this.pnlHeader.SuspendLayout();
+            this.pnlSteps.SuspendLayout();
+            this.pnlRightHost.SuspendLayout();
+            this.pnlStepHeader.SuspendLayout();
+            this.pnlNavigation.SuspendLayout();
+            this.pnlStepContent.SuspendLayout();
+            this.pnlStep1Vehicle.SuspendLayout();
+            ((System.ComponentModel.ISupportInitialize)(this.nudModelYear)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudMileage)).BeginInit();
+            this.pnlStep2Specs.SuspendLayout();
+            ((System.ComponentModel.ISupportInitialize)(this.nudEngineDisplacement)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudEnginePower)).BeginInit();
+            this.pnlStep3Listing.SuspendLayout();
+            ((System.ComponentModel.ISupportInitialize)(this.nudPrice)).BeginInit();
+            this.pnlStep4Photos.SuspendLayout();
+            this.pnlPhotoToolbar.SuspendLayout();
+            ((System.ComponentModel.ISupportInitialize)(this.picCoverPreview)).BeginInit();
+            this.pnlStep5Preview.SuspendLayout();
+            this.SuspendLayout();
+            // 
+            // btnStep1
+            // 
+            this.btnStep1.FlatAppearance.BorderSize = 0;
+            // 
+            // btnStep2
+            // 
+            this.btnStep2.FlatAppearance.BorderSize = 0;
+            // 
+            // btnStep3
+            // 
+            this.btnStep3.FlatAppearance.BorderSize = 0;
+            // 
+            // btnStep4
+            // 
+            this.btnStep4.FlatAppearance.BorderSize = 0;
+            // 
+            // btnStep5
+            // 
+            this.btnStep5.FlatAppearance.BorderSize = 0;
+            // 
+            // lblValidation
+            // 
+            this.lblValidation.Size = new System.Drawing.Size(486, 44);
+            // 
+            // pnlStep1Vehicle
+            // 
+            this.pnlStep1Vehicle.Size = new System.Drawing.Size(975, 344);
+            // 
+            // cmbCategory
+            // 
+            this.cmbCategory.Size = new System.Drawing.Size(447, 25);
+            // 
+            // cmbBrand
+            // 
+            this.cmbBrand.Size = new System.Drawing.Size(448, 25);
+            // 
+            // cmbModel
+            // 
+            this.cmbModel.Size = new System.Drawing.Size(447, 25);
+            // 
+            // txtTrimLevel
+            // 
+            this.txtTrimLevel.Size = new System.Drawing.Size(448, 25);
+            // 
+            // nudModelYear
+            // 
+            this.nudModelYear.Size = new System.Drawing.Size(447, 25);
+            // 
+            // nudMileage
+            // 
+            this.nudMileage.Size = new System.Drawing.Size(448, 25);
+            // 
+            // cmbBodyType
+            // 
+            this.cmbBodyType.Size = new System.Drawing.Size(447, 25);
+            // 
+            // cmbColor
+            // 
+            this.cmbColor.Size = new System.Drawing.Size(448, 25);
+            // 
+            // cmbVehicleCondition
+            // 
+            this.cmbVehicleCondition.Size = new System.Drawing.Size(447, 25);
+            // 
+            // pnlStep2Specs
+            // 
+            this.pnlStep2Specs.Location = new System.Drawing.Point(24, 364);
+            this.pnlStep2Specs.Size = new System.Drawing.Size(975, 307);
+            // 
+            // cmbFuelType
+            // 
+            this.cmbFuelType.Size = new System.Drawing.Size(447, 25);
+            // 
+            // cmbTransmission
+            // 
+            this.cmbTransmission.Size = new System.Drawing.Size(448, 25);
+            // 
+            // nudEngineDisplacement
+            // 
+            this.nudEngineDisplacement.Size = new System.Drawing.Size(447, 25);
+            // 
+            // nudEnginePower
+            // 
+            this.nudEnginePower.Size = new System.Drawing.Size(448, 25);
+            // 
+            // cmbDriveType
+            // 
+            this.cmbDriveType.Size = new System.Drawing.Size(447, 25);
+            // 
+            // cmbHeavyDamage
+            // 
+            this.cmbHeavyDamage.Size = new System.Drawing.Size(448, 25);
+            // 
+            // cmbExchange
+            // 
+            this.cmbExchange.Size = new System.Drawing.Size(447, 25);
+            // 
+            // cmbWarranty
+            // 
+            this.cmbWarranty.Size = new System.Drawing.Size(448, 25);
+            // 
+            // lblEngineNote
+            // 
+            this.lblEngineNote.Location = new System.Drawing.Point(24, 260);
+            // 
+            // pnlStep3Listing
+            // 
+            this.pnlStep3Listing.Location = new System.Drawing.Point(24, 671);
+            this.pnlStep3Listing.Size = new System.Drawing.Size(975, 411);
+            // 
+            // txtListingTitle
+            // 
+            this.txtListingTitle.Size = new System.Drawing.Size(911, 25);
+            // 
+            // lblTitleCount
+            // 
+            this.lblTitleCount.Location = new System.Drawing.Point(870, 0);
+            // 
+            // txtDescription
+            // 
+            this.txtDescription.Size = new System.Drawing.Size(911, 150);
+            // 
+            // lblDescriptionCount
+            // 
+            this.lblDescriptionCount.Location = new System.Drawing.Point(864, 0);
+            // 
+            // nudPrice
+            // 
+            this.nudPrice.Size = new System.Drawing.Size(447, 25);
+            // 
+            // cmbCity
+            // 
+            this.cmbCity.Size = new System.Drawing.Size(447, 25);
+            // 
+            // cmbDistrict
+            // 
+            this.cmbDistrict.Size = new System.Drawing.Size(448, 25);
+            // 
+            // pnlStep4Photos
+            // 
+            this.pnlStep4Photos.Location = new System.Drawing.Point(24, 1082);
+            this.pnlStep4Photos.Size = new System.Drawing.Size(975, 505);
+            // 
+            // pnlPhotoToolbar
+            // 
+            this.pnlPhotoToolbar.Size = new System.Drawing.Size(927, 44);
+            this.pnlPhotoToolbar.Controls.SetChildIndex(this.btnAddPhotos, 0);
+            this.pnlPhotoToolbar.Controls.SetChildIndex(this.lblPhotoCount, 0);
+            // 
+            // btnAddPhotos
+            // 
+            this.btnAddPhotos.FlatAppearance.BorderSize = 0;
+            this.btnAddPhotos.FlatAppearance.MouseDownBackColor = System.Drawing.Color.FromArgb(((int)(((byte)(224)))), ((int)(((byte)(184)))), ((int)(((byte)(0)))));
+            this.btnAddPhotos.FlatAppearance.MouseOverBackColor = System.Drawing.Color.FromArgb(((int)(((byte)(245)))), ((int)(((byte)(202)))), ((int)(((byte)(0)))));
+            // 
+            // lblPhotoCount
+            // 
+            this.lblPhotoCount.Location = new System.Drawing.Point(747, 0);
+            // 
+            // pnlStep5Preview
+            // 
+            this.pnlStep5Preview.Location = new System.Drawing.Point(24, 1587);
+            this.pnlStep5Preview.Size = new System.Drawing.Size(975, 394);
+            // 
+            // txtPreviewDescription
+            // 
+            this.txtPreviewDescription.Size = new System.Drawing.Size(627, 120);
+            // 
+            // EditListingForm
+            // 
+            this.AutoScaleDimensions = new System.Drawing.SizeF(7F, 15F);
+            this.ClientSize = new System.Drawing.Size(1280, 850);
+            this.Name = "EditListingForm";
+            this.pnlHeader.ResumeLayout(false);
+            this.pnlSteps.ResumeLayout(false);
+            this.pnlRightHost.ResumeLayout(false);
+            this.pnlStepHeader.ResumeLayout(false);
+            this.pnlNavigation.ResumeLayout(false);
+            this.pnlNavigation.PerformLayout();
+            this.pnlStepContent.ResumeLayout(false);
+            this.pnlStepContent.PerformLayout();
+            this.pnlStep1Vehicle.ResumeLayout(false);
+            this.pnlStep1Vehicle.PerformLayout();
+            ((System.ComponentModel.ISupportInitialize)(this.nudModelYear)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudMileage)).EndInit();
+            this.pnlStep2Specs.ResumeLayout(false);
+            this.pnlStep2Specs.PerformLayout();
+            ((System.ComponentModel.ISupportInitialize)(this.nudEngineDisplacement)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.nudEnginePower)).EndInit();
+            this.pnlStep3Listing.ResumeLayout(false);
+            this.pnlStep3Listing.PerformLayout();
+            ((System.ComponentModel.ISupportInitialize)(this.nudPrice)).EndInit();
+            this.pnlStep4Photos.ResumeLayout(false);
+            this.pnlStep4Photos.PerformLayout();
+            this.pnlPhotoToolbar.ResumeLayout(false);
+            ((System.ComponentModel.ISupportInitialize)(this.picCoverPreview)).EndInit();
+            this.pnlStep5Preview.ResumeLayout(false);
+            this.pnlStep5Preview.PerformLayout();
+            this.ResumeLayout(false);
+
+        }
     }
 }

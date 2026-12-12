@@ -17,6 +17,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private readonly List<ListingPreviewModel> _allListings = new List<ListingPreviewModel>();
         private InMemoryListingStore _listingStore;
+        private InMemoryFavoriteStore _favoriteStore;
         private string _searchQuery = string.Empty;
         private bool _isInitializing;
         private bool _dataLoaded;
@@ -85,6 +86,11 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             {
                 RefreshFromStore(null);
             }
+        }
+
+        public void SetFavoriteStore(InMemoryFavoriteStore favoriteStore)
+        {
+            _favoriteStore = favoriteStore;
         }
 
         public void EnsureDataLoaded()
@@ -522,6 +528,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 foreach (ListingPreviewModel item in listings)
                 {
                     ListingCardControl card = new ListingCardControl();
+                    card.AutoToggleModelOnFavoriteClick = _favoriteStore == null;
                     card.BindListing(item);
                     card.ListingClicked += Card_ListingClicked;
                     card.FavoriteToggled += Card_FavoriteToggled;
@@ -574,7 +581,11 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private void Card_FavoriteToggled(object sender, int listingId)
         {
-            // Favori durumu ListingPreviewModel örneği üzerinde çalışma zamanı belleğinde korunur.
+            if (_favoriteStore != null && _listingStore != null)
+            {
+                bool isNowFavorite;
+                _favoriteStore.ToggleFavorite(_listingStore.CurrentUserId, listingId, out isNowFavorite);
+            }
         }
 
         public void RefreshListingFavoriteVisual(int listingId)

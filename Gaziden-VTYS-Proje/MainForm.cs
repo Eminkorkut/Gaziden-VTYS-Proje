@@ -16,10 +16,12 @@ namespace Gaziden_VTYS_Proje
 
         private readonly bool _isPreviewMode;
         private readonly InMemoryListingStore _listingStore = new InMemoryListingStore();
+        private readonly InMemoryFavoriteStore _favoriteStore;
         private readonly Font _navFontActive = new Font(AppTheme.FontFamilySemibold, 10F, FontStyle.Bold);
         private readonly Font _navFontRegular = new Font(AppTheme.FontFamily, 10F, FontStyle.Regular);
         private HomeControl _homeControl;
         private MyListingsControl _myListingsControl;
+        private FavoritesControl _favoritesControl;
         private UserControl _activeControl;
         private Button _activeNavButton;
         private bool _isDetailOpen;
@@ -31,6 +33,11 @@ namespace Gaziden_VTYS_Proje
             get { return _listingStore; }
         }
 
+        public InMemoryFavoriteStore FavoriteStore
+        {
+            get { return _favoriteStore; }
+        }
+
         public MainForm()
             : this(isPreviewMode: true)
         {
@@ -39,6 +46,7 @@ namespace Gaziden_VTYS_Proje
         public MainForm(bool isPreviewMode)
         {
             _isPreviewMode = isPreviewMode;
+            _favoriteStore = new InMemoryFavoriteStore(_listingStore);
 
             InitializeComponent();
             ApplyTheme();
@@ -49,6 +57,7 @@ namespace Gaziden_VTYS_Proje
             BrandVisualHelper.EnableDoubleBuffering(pnlContent);
 
             _listingStore.ListingsChanged += ListingStore_ListingsChanged;
+            _favoriteStore.FavoriteChanged += FavoriteStore_FavoriteChanged;
         }
 
         private void ApplyTheme()
@@ -156,12 +165,32 @@ namespace Gaziden_VTYS_Proje
                 _homeControl = new HomeControl();
                 _homeControl.Dock = DockStyle.Fill;
                 _homeControl.SetListingStore(_listingStore);
+                _homeControl.SetFavoriteStore(_favoriteStore);
                 _homeControl.ListingSelected += HomeControl_ListingSelected;
                 _homeControl.SearchResetRequested += HomeControl_SearchResetRequested;
             }
 
             ShowContentControl(_homeControl);
             SetActiveNavigationButton(btnHome);
+        }
+
+        public void NavigateToFavorites()
+        {
+            if (_favoritesControl == null || _favoritesControl.IsDisposed)
+            {
+                _favoritesControl = new FavoritesControl();
+                _favoritesControl.Dock = DockStyle.Fill;
+                _favoritesControl.SetStores(_listingStore, _favoriteStore);
+                _favoritesControl.ExploreListingsRequested += FavoritesControl_ExploreListingsRequested;
+                _favoritesControl.ListingSelected += FavoritesControl_ListingSelected;
+            }
+            else
+            {
+                _favoritesControl.RefreshData();
+            }
+
+            ShowContentControl(_favoritesControl);
+            SetActiveNavigationButton(btnFavorites);
         }
 
         public void NavigateToMyListings()
@@ -197,7 +226,7 @@ namespace Gaziden_VTYS_Proje
                 if (_activeControl != null)
                 {
                     pnlContent.Controls.Remove(_activeControl);
-                    if (_activeControl != _homeControl && _activeControl != _myListingsControl)
+                    if (_activeControl != _homeControl && _activeControl != _myListingsControl && _activeControl != _favoritesControl)
                     {
                         _activeControl.Dispose();
                     }
@@ -237,6 +266,7 @@ namespace Gaziden_VTYS_Proje
         private void CleanupActiveControls()
         {
             _listingStore.ListingsChanged -= ListingStore_ListingsChanged;
+            _favoriteStore.FavoriteChanged -= FavoriteStore_FavoriteChanged;
 
             if (_homeControl != null)
             {
@@ -261,6 +291,17 @@ namespace Gaziden_VTYS_Proje
                 _myListingsControl = null;
             }
 
+            if (_favoritesControl != null)
+            {
+                _favoritesControl.ExploreListingsRequested -= FavoritesControl_ExploreListingsRequested;
+                _favoritesControl.ListingSelected -= FavoritesControl_ListingSelected;
+                if (!_favoritesControl.IsDisposed)
+                {
+                    _favoritesControl.Dispose();
+                }
+                _favoritesControl = null;
+            }
+
             if (_activeControl != null && !_activeControl.IsDisposed)
             {
                 _activeControl.Dispose();
@@ -269,6 +310,7 @@ namespace Gaziden_VTYS_Proje
 
             _navFontActive.Dispose();
             _navFontRegular.Dispose();
+            _favoriteStore.Dispose();
             _listingStore.Dispose();
         }
 
@@ -283,6 +325,34 @@ namespace Gaziden_VTYS_Proje
             {
                 _myListingsControl.RefreshData();
             }
+
+            if (_favoritesControl != null && !_favoritesControl.IsDisposed)
+            {
+                _favoritesControl.RefreshData();
+            }
+        }
+
+        private void FavoriteStore_FavoriteChanged(object sender, int listingId)
+        {
+            if (_homeControl != null && !_homeControl.IsDisposed)
+            {
+                _homeControl.RefreshListingFavoriteVisual(listingId);
+            }
+
+            if (_favoritesControl != null && !_favoritesControl.IsDisposed)
+            {
+                _favoritesControl.RefreshData();
+            }
+        }
+
+        private void FavoritesControl_ExploreListingsRequested(object sender, EventArgs e)
+        {
+            NavigateToHome();
+        }
+
+        private void FavoritesControl_ListingSelected(object sender, int listingId)
+        {
+            OpenListingDetailById(listingId);
         }
 
         private void MyListingsControl_CreateListingRequested(object sender, EventArgs e)
@@ -390,7 +460,7 @@ namespace Gaziden_VTYS_Proje
             _isDetailOpen = true;
             try
             {
-                using (ListingDetailForm detailForm = new ListingDetailForm(detail))
+                using (ListingDetailForm detailForm = new ListingDetailForm(detail, _favoriteStore, _listingStore.CurrentUserId))
                 {
                     EventHandler<int> favHandler = (s, changedId) =>
                     {
@@ -503,7 +573,7 @@ namespace Gaziden_VTYS_Proje
 
         private void BtnFavorites_Click(object sender, EventArgs e)
         {
-            ShowPlannedFeatureInfo("Favorilerim");
+            NavigateToFavorites();
         }
 
         private void BtnProfile_Click(object sender, EventArgs e)

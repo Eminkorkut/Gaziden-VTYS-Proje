@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Globalization;
 using System.Windows.Forms;
+using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.UI.Theme;
 
@@ -16,6 +17,8 @@ namespace Gaziden_VTYS_Proje
         private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
 
         private ListingDetailModel _detail;
+        private InMemoryFavoriteStore _favoriteStore;
+        private int _currentUserId;
         private int _currentImageIndex;
         private bool _isPhoneVisible;
         private Label _lblListingStatus;
@@ -57,8 +60,16 @@ namespace Gaziden_VTYS_Proje
         }
 
         public ListingDetailForm(ListingDetailModel detail)
+            : this(detail, null, 0)
+        {
+        }
+
+        public ListingDetailForm(ListingDetailModel detail, InMemoryFavoriteStore favoriteStore, int currentUserId)
             : this()
         {
+            _favoriteStore = favoriteStore;
+            _currentUserId = currentUserId;
+
             if (detail != null)
             {
                 BindDetail(detail);
@@ -318,6 +329,18 @@ namespace Gaziden_VTYS_Proje
 
         private void UpdatePhoneDisplay()
         {
+            bool isListingActive = _detail != null && _detail.Preview != null && _detail.Preview.Status == ListingStatus.Active;
+            if (!isListingActive)
+            {
+                btnShowPhone.Visible = false;
+                lblSellerPhone.ForeColor = AppTheme.TextSecondary;
+                lblSellerPhone.Text = "Bu ilan güncel olarak satışta değildir.";
+                return;
+            }
+
+            btnShowPhone.Visible = true;
+            lblSellerPhone.ForeColor = AppTheme.Dark;
+
             if (_isPhoneVisible)
             {
                 lblSellerPhone.Text = FormatText(_detail != null ? _detail.SellerPhone : null);
@@ -598,7 +621,16 @@ namespace Gaziden_VTYS_Proje
                 return;
             }
 
-            _detail.Preview.IsFavorite = !_detail.Preview.IsFavorite;
+            if (_favoriteStore != null && _currentUserId > 0)
+            {
+                bool isNowFav;
+                _favoriteStore.ToggleFavorite(_currentUserId, _detail.Preview.Id, out isNowFav);
+            }
+            else
+            {
+                _detail.Preview.IsFavorite = !_detail.Preview.IsFavorite;
+            }
+
             UpdateFavoriteButtonState();
 
             EventHandler<int> handler = FavoriteStateChanged;

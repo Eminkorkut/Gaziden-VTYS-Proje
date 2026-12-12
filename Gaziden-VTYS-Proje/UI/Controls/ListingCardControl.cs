@@ -14,9 +14,22 @@ namespace Gaziden_VTYS_Proje.UI.Controls
         private ListingPreviewModel _listing;
         private bool _isHovered;
         private bool _isPreviewOnly;
+        private bool _showStatusBadge;
 
         public event EventHandler<int> ListingClicked;
         public event EventHandler<int> FavoriteToggled;
+
+        public bool AutoToggleModelOnFavoriteClick { get; set; }
+
+        public bool ShowStatusBadge
+        {
+            get { return _showStatusBadge; }
+            set
+            {
+                _showStatusBadge = value;
+                picVehicle.Invalidate();
+            }
+        }
 
         public bool IsPreviewOnly
         {
@@ -39,6 +52,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         public ListingCardControl()
         {
+            AutoToggleModelOnFavoriteClick = true;
             InitializeComponent();
             ApplyTheme();
 
@@ -159,8 +173,11 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 return;
             }
 
-            _listing.IsFavorite = !_listing.IsFavorite;
-            btnFavorite.Invalidate();
+            if (AutoToggleModelOnFavoriteClick)
+            {
+                _listing.IsFavorite = !_listing.IsFavorite;
+                btnFavorite.Invalidate();
+            }
 
             EventHandler<int> handler = FavoriteToggled;
             if (handler != null)
@@ -180,14 +197,36 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             if (_listing != null && _listing.CoverImage != null)
             {
                 BrandVisualHelper.DrawAspectFitImage(e.Graphics, picVehicle.ClientRectangle, _listing.CoverImage);
-                return;
+            }
+            else
+            {
+                string brand = _listing != null ? _listing.Brand : "Gaziden";
+                string model = _listing != null ? _listing.Model : string.Empty;
+                int seed = _listing != null ? _listing.Id : 0;
+
+                BrandVisualHelper.DrawVehicleThumbnail(e.Graphics, picVehicle.ClientSize, brand, model, seed);
             }
 
-            string brand = _listing != null ? _listing.Brand : "Gaziden";
-            string model = _listing != null ? _listing.Model : string.Empty;
-            int seed = _listing != null ? _listing.Id : 0;
+            if (_showStatusBadge && _listing != null && _listing.Status != ListingStatus.Active)
+            {
+                string badgeText = _listing.Status == ListingStatus.Inactive ? "Yayında Değil" : "Satıldı";
+                Color bgColor = _listing.Status == ListingStatus.Sold ? AppTheme.Dark : Color.FromArgb(220, 75, 85, 99);
+                Color fgColor = _listing.Status == ListingStatus.Sold ? AppTheme.Primary : AppTheme.Surface;
 
-            BrandVisualHelper.DrawVehicleThumbnail(e.Graphics, picVehicle.ClientSize, brand, model, seed);
+                using (Font badgeFont = new Font(AppTheme.FontFamilySemibold, 8F, FontStyle.Bold))
+                using (SolidBrush bgBrush = new SolidBrush(bgColor))
+                using (SolidBrush fgBrush = new SolidBrush(fgColor))
+                {
+                    SizeF size = e.Graphics.MeasureString(badgeText, badgeFont);
+                    RectangleF pill = new RectangleF(
+                        picVehicle.Width - size.Width - 20f,
+                        8f,
+                        size.Width + 12f,
+                        size.Height + 4f);
+                    e.Graphics.FillRectangle(bgBrush, pill);
+                    e.Graphics.DrawString(badgeText, badgeFont, fgBrush, new PointF(pill.X + 6f, pill.Y + 2f));
+                }
+            }
         }
 
         private void ListingCardControl_Paint(object sender, PaintEventArgs e)
