@@ -170,9 +170,9 @@ namespace Gaziden_VTYS_Proje
             _isInitializing = true;
             try
             {
-                // Adım 1 - Araç bilgileri (bağımlı Marka -> Model sırasıyla)
+                // Adım 1 - Araç bilgileri (bağımlı Marka -> Model sırasıyla; pasif mevcut kayıt korunur)
                 SelectOrAddComboValue(cmbBrand, preview.Brand);
-                PopulateComboWithPrompt(cmbModel, MockVehicleCatalog.GetModelsByBrand(preview.Brand));
+                PopulateComboWithPrompt(cmbModel, GetAvailableModelNames(preview.Brand));
                 SelectOrAddComboValue(cmbModel, preview.Model);
                 txtTrimLevel.Text = detail.TrimLevel ?? string.Empty;
 

@@ -24,6 +24,7 @@ namespace Gaziden_VTYS_Proje
         private AdminDashboardControl _dashboardControl;
         private UserManagementControl _userManagementControl;
         private ListingManagementControl _listingManagementControl;
+        private VehicleManagementControl _vehicleManagementControl;
         private UserControl _activeControl;
         private Button _activeNavButton;
         private bool _resourcesCleaned;
@@ -82,6 +83,7 @@ namespace Gaziden_VTYS_Proje
                 _appContext.FavoriteStore.FavoriteChanged += AppContext_FavoriteChanged;
                 _appContext.UserStore.UserProfileUpdated += AppContext_UserProfileUpdated;
                 _appContext.UserStore.UsersChanged += AppContext_DataChanged;
+                _appContext.CatalogStore.CatalogChanged += AppContext_DataChanged;
             }
         }
 
@@ -234,7 +236,19 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToVehicleManagement()
         {
-            ShowPlannedModuleMessage("Marka ve model yönetimi ekranı bir sonraki geliştirme aşamasında etkinleştirilecektir.");
+            if (_vehicleManagementControl == null || _vehicleManagementControl.IsDisposed)
+            {
+                _vehicleManagementControl = new VehicleManagementControl();
+                _vehicleManagementControl.Dock = DockStyle.Fill;
+                _vehicleManagementControl.SetContext(_appContext, _sessionContext);
+            }
+            else
+            {
+                _vehicleManagementControl.RefreshData();
+            }
+
+            ShowContentControl(_vehicleManagementControl);
+            SetActiveNavigationButton(btnVehicleManagement);
         }
 
         public void NavigateToReports()
@@ -266,7 +280,8 @@ namespace Gaziden_VTYS_Proje
                     pnlContent.Controls.Remove(_activeControl);
                     if (_activeControl != _dashboardControl &&
                         _activeControl != _userManagementControl &&
-                        _activeControl != _listingManagementControl)
+                        _activeControl != _listingManagementControl &&
+                        _activeControl != _vehicleManagementControl)
                     {
                         _activeControl.Dispose();
                     }
@@ -335,6 +350,11 @@ namespace Gaziden_VTYS_Proje
             {
                 _listingManagementControl.RefreshData();
             }
+
+            if (_vehicleManagementControl != null && !_vehicleManagementControl.IsDisposed)
+            {
+                _vehicleManagementControl.RefreshData();
+            }
         }
 
         private void CleanupAdminResources()
@@ -352,6 +372,7 @@ namespace Gaziden_VTYS_Proje
                 _appContext.FavoriteStore.FavoriteChanged -= AppContext_FavoriteChanged;
                 _appContext.UserStore.UserProfileUpdated -= AppContext_UserProfileUpdated;
                 _appContext.UserStore.UsersChanged -= AppContext_DataChanged;
+                _appContext.CatalogStore.CatalogChanged -= AppContext_DataChanged;
             }
 
             if (_userManagementControl != null)
@@ -370,6 +391,15 @@ namespace Gaziden_VTYS_Proje
                     _listingManagementControl.Dispose();
                 }
                 _listingManagementControl = null;
+            }
+
+            if (_vehicleManagementControl != null)
+            {
+                if (!_vehicleManagementControl.IsDisposed)
+                {
+                    _vehicleManagementControl.Dispose();
+                }
+                _vehicleManagementControl = null;
             }
 
             if (_dashboardControl != null)

@@ -12,6 +12,8 @@ namespace Gaziden_VTYS_Proje.Data.Mock
 
         public InMemoryUserStore UserStore { get; private set; }
 
+        public InMemoryVehicleCatalogStore CatalogStore { get; private set; }
+
         public InMemoryListingStore ListingStore { get; private set; }
 
         public InMemoryFavoriteStore FavoriteStore { get; private set; }
@@ -19,7 +21,8 @@ namespace Gaziden_VTYS_Proje.Data.Mock
         public PreviewAppContext()
         {
             UserStore = new InMemoryUserStore(MockListingDataProvider.PreviewUserId);
-            ListingStore = new InMemoryListingStore(MockListingDataProvider.PreviewUserId);
+            CatalogStore = new InMemoryVehicleCatalogStore();
+            ListingStore = new InMemoryListingStore(MockListingDataProvider.PreviewUserId, CatalogStore);
             FavoriteStore = new InMemoryFavoriteStore(ListingStore);
         }
 

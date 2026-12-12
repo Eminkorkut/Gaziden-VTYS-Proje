@@ -14,10 +14,16 @@ namespace Gaziden_VTYS_Proje.Data.Mock
         private readonly List<ListingPreviewModel> _previews = new List<ListingPreviewModel>();
         private readonly Dictionary<int, ListingDetailModel> _details = new Dictionary<int, ListingDetailModel>();
         private readonly Dictionary<int, List<Image>> _ownedImagesByListing = new Dictionary<int, List<Image>>();
+        private readonly InMemoryVehicleCatalogStore _catalogStore;
         private int _nextId;
         private bool _disposed;
 
         public int CurrentUserId { get; private set; }
+
+        public InMemoryVehicleCatalogStore CatalogStore
+        {
+            get { return _catalogStore; }
+        }
 
         public event EventHandler<ListingPreviewModel> ListingAdded;
         public event EventHandler<int> ListingUpdated;
@@ -26,13 +32,19 @@ namespace Gaziden_VTYS_Proje.Data.Mock
         public event EventHandler ListingsChanged;
 
         public InMemoryListingStore()
-            : this(MockListingDataProvider.PreviewUserId)
+            : this(MockListingDataProvider.PreviewUserId, null)
         {
         }
 
         public InMemoryListingStore(int currentUserId)
+            : this(currentUserId, null)
+        {
+        }
+
+        public InMemoryListingStore(int currentUserId, InMemoryVehicleCatalogStore catalogStore)
         {
             CurrentUserId = currentUserId;
+            _catalogStore = catalogStore ?? new InMemoryVehicleCatalogStore();
 
             List<ListingPreviewModel> initialListings = MockListingDataProvider.GetSampleListings();
             int fallbackOwnerId = 10;
@@ -44,6 +56,7 @@ namespace Gaziden_VTYS_Proje.Data.Mock
                 }
 
                 preview.Status = ListingStatus.Active;
+                LinkListingToCatalog(preview);
                 _previews.Add(preview);
 
                 ListingDetailModel detail = MockListingDataProvider.GetDetailById(preview.Id, preview);
@@ -57,6 +70,7 @@ namespace Gaziden_VTYS_Proje.Data.Mock
             foreach (ListingPreviewModel ownerExtra in MockListingDataProvider.GetSampleOwnerManagementListings())
             {
                 ownerExtra.OwnerId = CurrentUserId;
+                LinkListingToCatalog(ownerExtra);
                 _previews.Add(ownerExtra);
 
                 ListingDetailModel detail = MockListingDataProvider.GetDetailById(ownerExtra.Id, ownerExtra);
@@ -67,6 +81,84 @@ namespace Gaziden_VTYS_Proje.Data.Mock
             }
 
             _nextId = _previews.Count > 0 ? _previews.Max(x => x.Id) + 1 : 1001;
+            _catalogStore.CatalogChanged += CatalogStore_CatalogChanged;
+        }
+
+        private void LinkListingToCatalog(ListingPreviewModel preview)
+        {
+            if (preview == null || _catalogStore == null)
+            {
+                return;
+            }
+
+            VehicleModelEntry model = preview.VehicleModelId > 0
+                ? _catalogStore.GetModelById(preview.VehicleModelId)
+                : _catalogStore.FindModelByBrandAndName(preview.Brand, preview.Model);
+
+            if (model != null)
+            {
+                VehicleBrandModel brand = _catalogStore.GetBrandById(model.BrandId);
+                preview.VehicleModelId = model.Id;
+                preview.BrandId = model.BrandId;
+                if (brand != null)
+                {
+                    preview.Brand = brand.Name;
+                }
+                preview.Model = model.Name;
+            }
+        }
+
+        private void CatalogStore_CatalogChanged(object sender, EventArgs e)
+        {
+            bool anyUpdated = false;
+            foreach (ListingPreviewModel preview in _previews)
+            {
+                if (preview.VehicleModelId <= 0)
+                {
+                    continue;
+                }
+
+                VehicleModelEntry model = _catalogStore.GetModelById(preview.VehicleModelId);
+                if (model == null)
+                {
+                    continue;
+                }
+
+                VehicleBrandModel brand = _catalogStore.GetBrandById(model.BrandId);
+                string resolvedBrand = brand != null ? brand.Name : preview.Brand;
+                string resolvedModel = model.Name;
+
+                if (preview.BrandId != model.BrandId ||
+                    !string.Equals(preview.Brand, resolvedBrand, StringComparison.Ordinal) ||
+                    !string.Equals(preview.Model, resolvedModel, StringComparison.Ordinal))
+                {
+                    preview.BrandId = model.BrandId;
+                    preview.Brand = resolvedBrand;
+                    preview.Model = resolvedModel;
+                    anyUpdated = true;
+                }
+            }
+
+            if (anyUpdated)
+            {
+                RaiseListingsChanged();
+            }
+        }
+
+        public int CountListingsByModelId(int modelId)
+        {
+            return _previews.Count(x => x.VehicleModelId == modelId);
+        }
+
+        public int CountListingsByBrandId(int brandId, InMemoryVehicleCatalogStore catalogStore)
+        {
+            if (catalogStore == null)
+            {
+                return _previews.Count(x => x.BrandId == brandId);
+            }
+
+            HashSet<int> modelIds = new HashSet<int>(catalogStore.GetModelsByBrandId(brandId).Select(m => m.Id));
+            return _previews.Count(x => x.BrandId == brandId || modelIds.Contains(x.VehicleModelId));
         }
 
         public IReadOnlyList<ListingPreviewModel> GetAll()
@@ -188,6 +280,31 @@ namespace Gaziden_VTYS_Proje.Data.Mock
                 throw new ArgumentNullException("draft");
             }
 
+            VehicleModelEntry resolvedModel = draft.VehicleModelId > 0
+                ? _catalogStore.GetModelById(draft.VehicleModelId)
+                : _catalogStore.FindModelByBrandAndName(draft.Brand, draft.Model);
+
+            if (resolvedModel == null)
+            {
+                throw new InvalidOperationException("Seçilen taşıt modeli merkezi katalogda bulunamadı.");
+            }
+
+            if (draft.BrandId > 0 && resolvedModel.BrandId != draft.BrandId)
+            {
+                throw new InvalidOperationException("Seçilen model ile marka birbiriyle uyuşmuyor.");
+            }
+
+            if (!_catalogStore.IsModelAvailable(resolvedModel.Id))
+            {
+                throw new InvalidOperationException("Pasif durumdaki marka veya model ile yeni ilan oluşturulamaz.");
+            }
+
+            VehicleBrandModel resolvedBrand = _catalogStore.GetBrandById(resolvedModel.BrandId);
+            draft.BrandId = resolvedModel.BrandId;
+            draft.VehicleModelId = resolvedModel.Id;
+            draft.Brand = resolvedBrand != null ? resolvedBrand.Name : draft.Brand;
+            draft.Model = resolvedModel.Name;
+
             int assignedId = _nextId++;
             ListingDraftPhotoItem coverItem = draft.GetCoverPhoto();
 
@@ -238,6 +355,8 @@ namespace Gaziden_VTYS_Proje.Data.Mock
             ListingPreviewModel preview = new ListingPreviewModel
             {
                 Id = assignedId,
+                BrandId = draft.BrandId,
+                VehicleModelId = draft.VehicleModelId,
                 Title = (draft.Title ?? string.Empty).Trim(),
                 Brand = draft.Brand,
                 Model = draft.Model,
@@ -449,8 +568,41 @@ namespace Gaziden_VTYS_Proje.Data.Mock
                 }
             }
 
+            // Merkezi katalog doğrulaması (mevcut pasif kaydı korumaya izin verir, yeni seçimde kullanılabilirlik arar)
+            ListingPreviewModel existingPreview = detail.Preview;
+            VehicleModelEntry resolvedModel = draft.VehicleModelId > 0
+                ? _catalogStore.GetModelById(draft.VehicleModelId)
+                : _catalogStore.FindModelByBrandAndName(draft.Brand, draft.Model);
+
+            if (resolvedModel == null)
+            {
+                errorMessage = "Seçilen taşıt modeli merkezi katalogda bulunamadı.";
+                return false;
+            }
+
+            if (draft.BrandId > 0 && resolvedModel.BrandId != draft.BrandId)
+            {
+                errorMessage = "Seçilen model ile marka birbiriyle uyuşmuyor.";
+                return false;
+            }
+
+            bool isKeepingSameCatalogModel = existingPreview.VehicleModelId == resolvedModel.Id;
+            if (!isKeepingSameCatalogModel && !_catalogStore.IsModelAvailable(resolvedModel.Id))
+            {
+                errorMessage = "Yeni seçim olarak pasif durumdaki marka veya model kullanılamaz.";
+                return false;
+            }
+
+            VehicleBrandModel resolvedBrand = _catalogStore.GetBrandById(resolvedModel.BrandId);
+            draft.BrandId = resolvedModel.BrandId;
+            draft.VehicleModelId = resolvedModel.Id;
+            draft.Brand = resolvedBrand != null ? resolvedBrand.Name : draft.Brand;
+            draft.Model = resolvedModel.Name;
+
             // Mevcut nesne referanslarını yerinde güncelle (Id, OwnerId, ListingDate, Status, IsFavorite korunur)
             ListingPreviewModel preview = detail.Preview;
+            preview.BrandId = draft.BrandId;
+            preview.VehicleModelId = draft.VehicleModelId;
             preview.Title = draft.Title.Trim();
             preview.Brand = draft.Brand;
             preview.Model = draft.Model;
@@ -755,6 +907,10 @@ namespace Gaziden_VTYS_Proje.Data.Mock
             }
 
             _disposed = true;
+            if (_catalogStore != null)
+            {
+                _catalogStore.CatalogChanged -= CatalogStore_CatalogChanged;
+            }
             foreach (List<Image> list in _ownedImagesByListing.Values)
             {
                 foreach (Image img in list)

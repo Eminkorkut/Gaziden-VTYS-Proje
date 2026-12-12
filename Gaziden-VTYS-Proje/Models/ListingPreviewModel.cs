@@ -9,6 +9,8 @@ namespace Gaziden_VTYS_Proje.Models
     public class ListingPreviewModel
     {
         public int Id { get; set; }
+        public int BrandId { get; set; }
+        public int VehicleModelId { get; set; }
         public string Title { get; set; }
         public string Brand { get; set; }
         public string Model { get; set; }

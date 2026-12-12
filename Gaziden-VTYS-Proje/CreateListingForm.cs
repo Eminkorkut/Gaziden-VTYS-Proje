@@ -388,7 +388,7 @@ namespace Gaziden_VTYS_Proje
                 cmbCategory.Items.AddRange(MockVehicleCatalog.Categories);
                 cmbCategory.SelectedIndex = 0;
 
-                PopulateComboWithPrompt(cmbBrand, MockVehicleCatalog.GetBrands());
+                PopulateComboWithPrompt(cmbBrand, GetAvailableBrandNames());
                 PopulateComboWithPrompt(cmbModel, new List<string>());
                 PopulateComboWithPrompt(cmbBodyType, MockVehicleCatalog.BodyTypes);
                 PopulateComboWithPrompt(cmbColor, MockVehicleCatalog.Colors);
@@ -451,6 +451,43 @@ namespace Gaziden_VTYS_Proje
             return null;
         }
 
+        protected IEnumerable<string> GetAvailableBrandNames()
+        {
+            if (_listingStore != null && _listingStore.CatalogStore != null)
+            {
+                return _listingStore.CatalogStore
+                    .GetAvailableBrands(requireAvailableModel: true)
+                    .Select(b => b.Name)
+                    .ToList();
+            }
+
+            return MockVehicleCatalog.GetBrands();
+        }
+
+        protected IEnumerable<string> GetAvailableModelNames(string brandName)
+        {
+            if (string.IsNullOrWhiteSpace(brandName))
+            {
+                return new List<string>();
+            }
+
+            if (_listingStore != null && _listingStore.CatalogStore != null)
+            {
+                VehicleBrandModel brand = _listingStore.CatalogStore.FindBrandByName(brandName);
+                if (brand == null)
+                {
+                    return new List<string>();
+                }
+
+                return _listingStore.CatalogStore
+                    .GetAvailableModelsByBrandId(brand.Id)
+                    .Select(m => m.Name)
+                    .ToList();
+            }
+
+            return MockVehicleCatalog.GetModelsByBrand(brandName);
+        }
+
         private void CmbBrand_SelectedIndexChanged(object sender, EventArgs e)
         {
             if (_isInitializing)
@@ -461,7 +498,7 @@ namespace Gaziden_VTYS_Proje
             _isDirty = true;
             ClearValidation();
             string brand = GetSelectedValue(cmbBrand);
-            PopulateComboWithPrompt(cmbModel, MockVehicleCatalog.GetModelsByBrand(brand));
+            PopulateComboWithPrompt(cmbModel, GetAvailableModelNames(brand));
         }
 
         private void CmbFuelType_SelectedIndexChanged(object sender, EventArgs e)

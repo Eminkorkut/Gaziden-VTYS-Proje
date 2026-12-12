@@ -128,9 +128,23 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             cmbModel.Items.Add(AllOption);
             if (!string.IsNullOrWhiteSpace(brand) && !string.Equals(brand, AllOption, StringComparison.Ordinal))
             {
-                foreach (string m in MockVehicleCatalog.GetModelsByBrand(brand))
+                if (_appContext != null && _appContext.CatalogStore != null)
                 {
-                    cmbModel.Items.Add(m);
+                    VehicleBrandModel b = _appContext.CatalogStore.FindBrandByName(brand);
+                    if (b != null)
+                    {
+                        foreach (VehicleModelEntry m in _appContext.CatalogStore.GetModelsByBrandId(b.Id))
+                        {
+                            cmbModel.Items.Add(m.Name);
+                        }
+                    }
+                }
+                else
+                {
+                    foreach (string m in MockVehicleCatalog.GetModelsByBrand(brand))
+                    {
+                        cmbModel.Items.Add(m);
+                    }
                 }
             }
             cmbModel.SelectedIndex = 0;
@@ -173,6 +187,8 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
                 return;
             }
 
+            SyncBrandFilterFromCatalog();
+
             string authError;
             IReadOnlyList<ListingPreviewModel> allListings = _appContext.ListingStore.GetAllForAdmin(
                 _sessionContext,
@@ -200,6 +216,40 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             btnRestricted.Text = string.Format(TrCulture, "Yönetici Kısıtlamalı ({0})", restricted);
 
             ApplyFiltersAndRender(allListings);
+        }
+
+        private void SyncBrandFilterFromCatalog()
+        {
+            if (_appContext == null || _appContext.CatalogStore == null)
+            {
+                return;
+            }
+
+            string prevBrand = cmbBrand.SelectedItem as string;
+            string prevModel = cmbModel.SelectedItem as string;
+
+            _isInitializing = true;
+            try
+            {
+                StringComparer cmp = StringComparer.Create(TrCulture, true);
+                cmbBrand.Items.Clear();
+                cmbBrand.Items.Add(AllOption);
+                foreach (VehicleBrandModel b in _appContext.CatalogStore.GetAllBrands().OrderBy(x => x.Name, cmp))
+                {
+                    cmbBrand.Items.Add(b.Name);
+                }
+
+                int bIdx = !string.IsNullOrEmpty(prevBrand) ? cmbBrand.Items.IndexOf(prevBrand) : 0;
+                cmbBrand.SelectedIndex = bIdx >= 0 ? bIdx : 0;
+
+                UpdateModelOptions(cmbBrand.SelectedItem as string);
+                int mIdx = !string.IsNullOrEmpty(prevModel) ? cmbModel.Items.IndexOf(prevModel) : 0;
+                cmbModel.SelectedIndex = mIdx >= 0 ? mIdx : 0;
+            }
+            finally
+            {
+                _isInitializing = false;
+            }
         }
 
         public void ClearFilters()

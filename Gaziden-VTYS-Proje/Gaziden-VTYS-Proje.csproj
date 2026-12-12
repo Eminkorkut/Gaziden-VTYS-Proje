@@ -118,6 +118,18 @@
     <Compile Include="ListingModerationForm.Designer.cs">
       <DependentUpon>ListingModerationForm.cs</DependentUpon>
     </Compile>
+    <Compile Include="BrandEditorForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="BrandEditorForm.Designer.cs">
+      <DependentUpon>BrandEditorForm.cs</DependentUpon>
+    </Compile>
+    <Compile Include="VehicleModelEditorForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="VehicleModelEditorForm.Designer.cs">
+      <DependentUpon>VehicleModelEditorForm.cs</DependentUpon>
+    </Compile>
     <Compile Include="Models\ListingPreviewModel.cs" />
     <Compile Include="Models\ListingDetailModel.cs" />
     <Compile Include="Models\ListingGalleryImageModel.cs" />
@@ -130,9 +142,12 @@
     <Compile Include="Models\UserStatus.cs" />
     <Compile Include="Models\SessionContext.cs" />
     <Compile Include="Models\AdminDashboardStatistics.cs" />
+    <Compile Include="Models\VehicleBrandModel.cs" />
+    <Compile Include="Models\VehicleModelEntry.cs" />
     <Compile Include="Helpers\UserValidationHelper.cs" />
     <Compile Include="Data\Mock\MockListingDataProvider.cs" />
     <Compile Include="Data\Mock\MockVehicleCatalog.cs" />
+    <Compile Include="Data\Mock\InMemoryVehicleCatalogStore.cs" />
     <Compile Include="Data\Mock\InMemoryListingStore.cs" />
     <Compile Include="Data\Mock\InMemoryFavoriteStore.cs" />
     <Compile Include="Data\Mock\InMemoryUserStore.cs" />
@@ -185,6 +200,12 @@
     <Compile Include="UI\Controls\Admin\ListingManagementControl.Designer.cs">
       <DependentUpon>ListingManagementControl.cs</DependentUpon>
     </Compile>
+    <Compile Include="UI\Controls\Admin\VehicleManagementControl.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="UI\Controls\Admin\VehicleManagementControl.Designer.cs">
+      <DependentUpon>VehicleManagementControl.cs</DependentUpon>
+    </Compile>
     <Compile Include="UI\Theme\AppTheme.cs" />
     <Compile Include="UI\Theme\BrandVisualHelper.cs" />
     <Compile Include="Program.cs" />
@@ -222,6 +243,12 @@
     <EmbeddedResource Include="ListingModerationForm.resx">
       <DependentUpon>ListingModerationForm.cs</DependentUpon>
     </EmbeddedResource>
+    <EmbeddedResource Include="BrandEditorForm.resx">
+      <DependentUpon>BrandEditorForm.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="VehicleModelEditorForm.resx">
+      <DependentUpon>VehicleModelEditorForm.cs</DependentUpon>
+    </EmbeddedResource>
     <EmbeddedResource Include="UI\Controls\HomeControl.resx">
       <DependentUpon>HomeControl.cs</DependentUpon>
     </EmbeddedResource>
@@ -245,6 +272,9 @@
     </EmbeddedResource>
     <EmbeddedResource Include="UI\Controls\Admin\ListingManagementControl.resx">
       <DependentUpon>ListingManagementControl.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="UI\Controls\Admin\VehicleManagementControl.resx">
+      <DependentUpon>VehicleManagementControl.cs</DependentUpon>
     </EmbeddedResource>
     <EmbeddedResource Include="Properties\Resources.resx">
       <Generator>ResXFileCodeGenerator</Generator>
