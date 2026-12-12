@@ -22,6 +22,7 @@ namespace Gaziden_VTYS_Proje
         private readonly Font _navFontRegular = new Font(AppTheme.FontFamily, 9.75F, FontStyle.Regular);
 
         private AdminDashboardControl _dashboardControl;
+        private UserManagementControl _userManagementControl;
         private UserControl _activeControl;
         private Button _activeNavButton;
         private bool _resourcesCleaned;
@@ -79,6 +80,7 @@ namespace Gaziden_VTYS_Proje
                 _appContext.ListingStore.ListingsChanged += AppContext_DataChanged;
                 _appContext.FavoriteStore.FavoriteChanged += AppContext_FavoriteChanged;
                 _appContext.UserStore.UserProfileUpdated += AppContext_UserProfileUpdated;
+                _appContext.UserStore.UsersChanged += AppContext_DataChanged;
             }
         }
 
@@ -197,7 +199,19 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToUserManagement()
         {
-            ShowPlannedModuleMessage("Kullanıcı yönetimi ekranı bir sonraki geliştirme aşamasında etkinleştirilecektir.");
+            if (_userManagementControl == null || _userManagementControl.IsDisposed)
+            {
+                _userManagementControl = new UserManagementControl();
+                _userManagementControl.Dock = DockStyle.Fill;
+                _userManagementControl.SetContext(_appContext, _sessionContext);
+            }
+            else
+            {
+                _userManagementControl.RefreshData();
+            }
+
+            ShowContentControl(_userManagementControl);
+            SetActiveNavigationButton(btnUserManagement);
         }
 
         public void NavigateToListingManagement()
@@ -237,7 +251,7 @@ namespace Gaziden_VTYS_Proje
                 if (_activeControl != null)
                 {
                     pnlContent.Controls.Remove(_activeControl);
-                    if (_activeControl != _dashboardControl)
+                    if (_activeControl != _dashboardControl && _activeControl != _userManagementControl)
                     {
                         _activeControl.Dispose();
                     }
@@ -296,6 +310,11 @@ namespace Gaziden_VTYS_Proje
             {
                 _dashboardControl.RefreshData();
             }
+
+            if (_userManagementControl != null && !_userManagementControl.IsDisposed)
+            {
+                _userManagementControl.RefreshData();
+            }
         }
 
         private void CleanupAdminResources()
@@ -312,6 +331,16 @@ namespace Gaziden_VTYS_Proje
                 _appContext.ListingStore.ListingsChanged -= AppContext_DataChanged;
                 _appContext.FavoriteStore.FavoriteChanged -= AppContext_FavoriteChanged;
                 _appContext.UserStore.UserProfileUpdated -= AppContext_UserProfileUpdated;
+                _appContext.UserStore.UsersChanged -= AppContext_DataChanged;
+            }
+
+            if (_userManagementControl != null)
+            {
+                if (!_userManagementControl.IsDisposed)
+                {
+                    _userManagementControl.Dispose();
+                }
+                _userManagementControl = null;
             }
 
             if (_dashboardControl != null)

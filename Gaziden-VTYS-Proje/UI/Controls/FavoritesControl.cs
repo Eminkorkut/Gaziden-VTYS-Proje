@@ -23,6 +23,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private InMemoryListingStore _listingStore;
         private InMemoryFavoriteStore _favoriteStore;
+        private InMemoryUserStore _userStore;
         private ListingStatus? _selectedStatusFilter;
         private bool _isInitializing;
 
@@ -108,6 +109,25 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             }
         }
 
+        public void SetUserStore(InMemoryUserStore userStore)
+        {
+            _userStore = userStore;
+            if (!IsInDesignMode() && _listingStore != null && _favoriteStore != null)
+            {
+                RefreshData();
+            }
+        }
+
+        private bool IsSellerActive(ListingPreviewModel listing)
+        {
+            if (listing == null || _userStore == null)
+            {
+                return true;
+            }
+
+            return _userStore.IsUserActive(listing.OwnerId);
+        }
+
         private void PopulateSortOptions()
         {
             _isInitializing = true;
@@ -152,8 +172,8 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             }
 
             int totalCount = items.Count;
-            int activeCount = items.Count(x => x.Listing.Status == ListingStatus.Active);
-            int inactiveCount = items.Count(x => x.Listing.Status == ListingStatus.Inactive);
+            int activeCount = items.Count(x => x.Listing.Status == ListingStatus.Active && IsSellerActive(x.Listing));
+            int inactiveCount = items.Count(x => x.Listing.Status == ListingStatus.Inactive || (x.Listing.Status == ListingStatus.Active && !IsSellerActive(x.Listing)));
             int soldCount = items.Count(x => x.Listing.Status == ListingStatus.Sold);
             int unavailableCount = inactiveCount + soldCount;
 

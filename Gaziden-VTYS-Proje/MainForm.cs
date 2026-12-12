@@ -95,6 +95,7 @@ namespace Gaziden_VTYS_Proje
             _listingStore.ListingsChanged += ListingStore_ListingsChanged;
             _favoriteStore.FavoriteChanged += FavoriteStore_FavoriteChanged;
             _userStore.UserProfileUpdated += UserStore_UserProfileUpdated;
+            _userStore.UsersChanged += UserStore_UsersChanged;
             FormClosing += MainForm_FormClosing;
         }
 
@@ -248,6 +249,7 @@ namespace Gaziden_VTYS_Proje
                 _homeControl.Dock = DockStyle.Fill;
                 _homeControl.SetListingStore(_listingStore);
                 _homeControl.SetFavoriteStore(_favoriteStore);
+                _homeControl.SetUserStore(_userStore);
                 _homeControl.ListingSelected += HomeControl_ListingSelected;
                 _homeControl.SearchResetRequested += HomeControl_SearchResetRequested;
             }
@@ -268,6 +270,7 @@ namespace Gaziden_VTYS_Proje
                 _favoritesControl = new FavoritesControl();
                 _favoritesControl.Dock = DockStyle.Fill;
                 _favoritesControl.SetStores(_listingStore, _favoriteStore);
+                _favoritesControl.SetUserStore(_userStore);
                 _favoritesControl.ExploreListingsRequested += FavoritesControl_ExploreListingsRequested;
                 _favoritesControl.ListingSelected += FavoritesControl_ListingSelected;
             }
@@ -383,6 +386,7 @@ namespace Gaziden_VTYS_Proje
             _listingStore.ListingsChanged -= ListingStore_ListingsChanged;
             _favoriteStore.FavoriteChanged -= FavoriteStore_FavoriteChanged;
             _userStore.UserProfileUpdated -= UserStore_UserProfileUpdated;
+            _userStore.UsersChanged -= UserStore_UsersChanged;
 
             if (_homeControl != null)
             {
@@ -491,6 +495,19 @@ namespace Gaziden_VTYS_Proje
             if (_profileControl != null && !_profileControl.IsDisposed)
             {
                 _profileControl.RefreshData();
+            }
+        }
+
+        private void UserStore_UsersChanged(object sender, EventArgs e)
+        {
+            if (_homeControl != null && !_homeControl.IsDisposed)
+            {
+                _homeControl.RefreshFromStore(null);
+            }
+
+            if (_favoritesControl != null && !_favoritesControl.IsDisposed)
+            {
+                _favoritesControl.RefreshData();
             }
         }
 

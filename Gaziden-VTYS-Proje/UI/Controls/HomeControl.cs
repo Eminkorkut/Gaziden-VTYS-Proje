@@ -18,6 +18,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
         private readonly List<ListingPreviewModel> _allListings = new List<ListingPreviewModel>();
         private InMemoryListingStore _listingStore;
         private InMemoryFavoriteStore _favoriteStore;
+        private InMemoryUserStore _userStore;
         private string _searchQuery = string.Empty;
         private bool _isInitializing;
         private bool _dataLoaded;
@@ -93,6 +94,29 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             _favoriteStore = favoriteStore;
         }
 
+        public void SetUserStore(InMemoryUserStore userStore)
+        {
+            _userStore = userStore;
+            if (_dataLoaded)
+            {
+                RefreshFromStore(null);
+            }
+        }
+
+        private IEnumerable<ListingPreviewModel> GetVisibleActiveListings()
+        {
+            IEnumerable<ListingPreviewModel> source = _listingStore != null
+                ? _listingStore.GetActiveListings()
+                : (IEnumerable<ListingPreviewModel>)MockListingDataProvider.GetSampleListings();
+
+            if (_userStore == null)
+            {
+                return source;
+            }
+
+            return source.Where(x => _userStore.IsUserActive(x.OwnerId));
+        }
+
         public void EnsureDataLoaded()
         {
             if (!_dataLoaded)
@@ -126,7 +150,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             try
             {
                 _allListings.Clear();
-                _allListings.AddRange(_listingStore.GetActiveListings());
+                _allListings.AddRange(GetVisibleActiveListings());
 
                 PopulateFilterOptions(preservePrices: true);
                 RestoreComboSelection(cmbBrand, prevBrand);
@@ -184,14 +208,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             try
             {
                 _allListings.Clear();
-                if (_listingStore != null)
-                {
-                    _allListings.AddRange(_listingStore.GetActiveListings());
-                }
-                else
-                {
-                    _allListings.AddRange(MockListingDataProvider.GetSampleListings());
-                }
+                _allListings.AddRange(GetVisibleActiveListings());
 
                 PopulateFilterOptions(preservePrices: false);
                 PopulateSortOptions();
@@ -224,8 +241,8 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             cmbMinYear.Items.Add(AllOption);
             cmbMaxYear.Items.Add(AllOption);
 
-            int minYear = Math.Min(2015, _allListings.Min(x => x.ModelYear));
-            int maxYear = Math.Max(DateTime.Today.Year, _allListings.Max(x => x.ModelYear));
+            int minYear = _allListings.Count > 0 ? Math.Min(2015, _allListings.Min(x => x.ModelYear)) : 2015;
+            int maxYear = _allListings.Count > 0 ? Math.Max(DateTime.Today.Year, _allListings.Max(x => x.ModelYear)) : DateTime.Today.Year;
             for (int year = maxYear; year >= minYear; year--)
             {
                 cmbMinYear.Items.Add(year.ToString(TrCulture));

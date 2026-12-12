@@ -363,12 +363,22 @@ namespace Gaziden_VTYS_Proje
                 return;
             }
 
+            UserPreviewModel liveSeller = ResolveLiveSellerProfile();
+            bool isSellerActive = liveSeller == null || liveSeller.Status == UserStatus.Active;
+            bool isOwnerViewing = _detail != null && _detail.Preview != null && _detail.Preview.OwnerId == _currentUserId;
+            if (!isSellerActive && !isOwnerViewing)
+            {
+                btnShowPhone.Visible = false;
+                lblSellerPhone.ForeColor = AppTheme.TextSecondary;
+                lblSellerPhone.Text = "Satıcı hesabı pasif olduğu için iletişim bilgisi görüntülenemiyor.";
+                return;
+            }
+
             btnShowPhone.Visible = true;
             lblSellerPhone.ForeColor = AppTheme.Dark;
 
             if (_isPhoneVisible)
             {
-                UserPreviewModel liveSeller = ResolveLiveSellerProfile();
                 string phone = liveSeller != null ? liveSeller.Phone : (_detail != null ? _detail.SellerPhone : null);
                 lblSellerPhone.Text = FormatText(phone);
                 btnShowPhone.Text = "Telefonu Gizle";

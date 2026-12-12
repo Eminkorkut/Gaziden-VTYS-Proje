@@ -148,6 +148,26 @@ namespace Gaziden_VTYS_Proje.Data.Mock
             return removed;
         }
 
+        public int RemoveFavoritesByUserId(int userId)
+        {
+            List<int> affectedListingIds = _favorites
+                .Where(x => x.UserId == userId)
+                .Select(x => x.ListingId)
+                .Distinct()
+                .ToList();
+
+            int removed = _favorites.RemoveAll(x => x.UserId == userId);
+            if (removed > 0)
+            {
+                foreach (int listingId in affectedListingIds)
+                {
+                    SyncPreviewProjection(listingId);
+                    RaiseFavoriteChanged(listingId);
+                }
+            }
+            return removed;
+        }
+
         private void SyncAllPreviewProjections()
         {
             int currentUserId = _listingStore.CurrentUserId;
