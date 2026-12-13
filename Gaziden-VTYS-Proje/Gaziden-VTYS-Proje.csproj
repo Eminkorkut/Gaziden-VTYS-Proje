@@ -144,7 +144,11 @@
     <Compile Include="Models\AdminDashboardStatistics.cs" />
     <Compile Include="Models\VehicleBrandModel.cs" />
     <Compile Include="Models\VehicleModelEntry.cs" />
+    <Compile Include="Models\Reports\ReportModels.cs" />
     <Compile Include="Helpers\UserValidationHelper.cs" />
+    <Compile Include="Helpers\CsvExportHelper.cs" />
+    <Compile Include="Services\Reports\IReportService.cs" />
+    <Compile Include="Services\Reports\InMemoryReportService.cs" />
     <Compile Include="Data\Mock\MockListingDataProvider.cs" />
     <Compile Include="Data\Mock\MockVehicleCatalog.cs" />
     <Compile Include="Data\Mock\InMemoryVehicleCatalogStore.cs" />
@@ -205,6 +209,12 @@
     </Compile>
     <Compile Include="UI\Controls\Admin\VehicleManagementControl.Designer.cs">
       <DependentUpon>VehicleManagementControl.cs</DependentUpon>
+    </Compile>
+    <Compile Include="UI\Controls\Admin\ReportsControl.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="UI\Controls\Admin\ReportsControl.Designer.cs">
+      <DependentUpon>ReportsControl.cs</DependentUpon>
     </Compile>
     <Compile Include="UI\Theme\AppTheme.cs" />
     <Compile Include="UI\Theme\BrandVisualHelper.cs" />
@@ -275,6 +285,9 @@
     </EmbeddedResource>
     <EmbeddedResource Include="UI\Controls\Admin\VehicleManagementControl.resx">
       <DependentUpon>VehicleManagementControl.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="UI\Controls\Admin\ReportsControl.resx">
+      <DependentUpon>ReportsControl.cs</DependentUpon>
     </EmbeddedResource>
     <EmbeddedResource Include="Properties\Resources.resx">
       <Generator>ResXFileCodeGenerator</Generator>

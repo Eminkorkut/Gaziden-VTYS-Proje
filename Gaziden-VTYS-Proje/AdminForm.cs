@@ -25,6 +25,7 @@ namespace Gaziden_VTYS_Proje
         private UserManagementControl _userManagementControl;
         private ListingManagementControl _listingManagementControl;
         private VehicleManagementControl _vehicleManagementControl;
+        private ReportsControl _reportsControl;
         private UserControl _activeControl;
         private Button _activeNavButton;
         private bool _resourcesCleaned;
@@ -253,7 +254,19 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToReports()
         {
-            ShowPlannedModuleMessage("Raporlar ve istatistikler ekranı bir sonraki geliştirme aşamasında etkinleştirilecektir.");
+            if (_reportsControl == null || _reportsControl.IsDisposed)
+            {
+                _reportsControl = new ReportsControl();
+                _reportsControl.Dock = DockStyle.Fill;
+                _reportsControl.SetContext(_appContext, _sessionContext);
+            }
+            else
+            {
+                _reportsControl.RefreshOverviewStatistics();
+            }
+
+            ShowContentControl(_reportsControl);
+            SetActiveNavigationButton(btnReports);
         }
 
         private void ShowPlannedModuleMessage(string message)
@@ -281,7 +294,8 @@ namespace Gaziden_VTYS_Proje
                     if (_activeControl != _dashboardControl &&
                         _activeControl != _userManagementControl &&
                         _activeControl != _listingManagementControl &&
-                        _activeControl != _vehicleManagementControl)
+                        _activeControl != _vehicleManagementControl &&
+                        _activeControl != _reportsControl)
                     {
                         _activeControl.Dispose();
                     }
@@ -355,6 +369,11 @@ namespace Gaziden_VTYS_Proje
             {
                 _vehicleManagementControl.RefreshData();
             }
+
+            if (_reportsControl != null && !_reportsControl.IsDisposed)
+            {
+                _reportsControl.NotifyPlatformDataChanged();
+            }
         }
 
         private void CleanupAdminResources()
@@ -400,6 +419,15 @@ namespace Gaziden_VTYS_Proje
                     _vehicleManagementControl.Dispose();
                 }
                 _vehicleManagementControl = null;
+            }
+
+            if (_reportsControl != null)
+            {
+                if (!_reportsControl.IsDisposed)
+                {
+                    _reportsControl.Dispose();
+                }
+                _reportsControl = null;
             }
 
             if (_dashboardControl != null)
