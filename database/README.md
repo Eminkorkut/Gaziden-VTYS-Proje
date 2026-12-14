@@ -108,9 +108,10 @@ Veri tabanı `UTF-8` kodlamalı olmalıdır. Marka, model, kategori, şehir ve i
 - `listing_images.mime_type` sütunu yalnızca metin değerini denetler; ikili verinin gerçekten geçerli JPEG/PNG sihirli baytlarına (magic bytes) sahip olup olmadığı uygulama katmanında doğrulanmalıdır.
 - Procedure'lere gönderilen `p_actor_user_id` parametresi tek başına gerçek kimlik doğrulaması sağlamaz; Faz 6'da doğrulanmış C# oturum bağlamından aktarılacaktır.
 
-## 14. Faz 5 Durumu ve Faz 6'ya Kalan İşler
-- **Faz 5 Tamamlananlar:** `04_views.sql` (6 View), `05_procedures.sql` (3 yardımcı fonksiyon + 9 Stored Procedure), `06_triggers.sql` (19 Trigger: 12 BEFORE, 1 AFTER Row, 6 Constraint Trigger), `08_report_queries.sql` (15 `fn_report_*` rapor fonksiyonu), iş kuralı/rapor/eşzamanlılık testleri ve tasarım dokümantasyonu.
-- **Faz 6 (Sıradaki Faz):** Npgsql kurulumu, C# Repository/Service katmanı, gerçek parola hash (BCrypt/Argon2id/PBKDF2), `LoginForm`/`RegisterForm` gerçek kimlik doğrulama ve PostgreSQL rol/izin yapılandırması.
+## 14. Faz 5–6.2 Durumu ve Sonraki Adımlar
+- **Faz 5 Tamamlananlar:** `04_views.sql` (6 View), `05_procedures.sql` (3 yardımcı fonksiyon + 9 Stored Procedure), `06_triggers.sql` (19 Trigger: 12 BEFORE, 1 AFTER Row, 6 Constraint Trigger), `08_report_queries.sql` (15 `fn_report_*` rapor fonksiyonu), 54/54 otomatik + 5/5 eşzamanlılık doğrulaması.
+- **Faz 6.2 Tamamlananlar (PostgreSQL 18.1 Doğrulandı):** `Npgsql 8.0.9`, `DatabaseConfig`, `DbConnectionFactory` (`NpgsqlDataSource`), `PostgresErrorTranslator`, `PasswordHasher` (PBKDF2-HMAC-SHA256 600k), `AppServiceContainer`, `database/setup/01_application_role.sql` (`gaziden_app`, **7/7 PASS** `phase6_2_role_privilege_tests.sql`), native `--db-smoke-test` (**8/8 checkpoint PASS**, `Process Exit Code: 0`).
+- **Faz 6.3+ (Sıradaki Fazlar):** Gerçek kimlik doğrulama (`LoginForm`/`RegisterForm`), Repository/Service entegrasyonu ve 15 PostgreSQL raporunun `ReportsControl`'e bağlanması.
 
 ## 15. C# Uygulama Entegrasyonu Durumu
-Mevcut Windows Forms uygulaması (`Gaziden-VTYS-Proje`) bu fazda değiştirilmemiştir; Npgsql bağlantısı ve gerçek kimlik doğrulama **Faz 6** kapsamında entegre edilecektir.
+Faz 6.2 itibarıyla C# veri erişim çekirdeği ve `Npgsql 8.0.9` canlı `gaziden_db` (`gaziden_app`) bağlantısıyla doğrulanmıştır. WinForms arayüzlerinin gerçek PostgreSQL akışlarına bağlanması **Faz 6.3–6.5** kapsamında gerçekleştirilecektir.

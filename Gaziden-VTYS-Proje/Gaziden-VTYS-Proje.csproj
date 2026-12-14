@@ -34,6 +34,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System" />
+    <Reference Include="System.Configuration" />
     <Reference Include="System.Core" />
     <Reference Include="System.Xml.Linq" />
     <Reference Include="System.Data.DataSetExtensions" />
@@ -147,6 +148,11 @@
     <Compile Include="Models\Reports\ReportModels.cs" />
     <Compile Include="Helpers\UserValidationHelper.cs" />
     <Compile Include="Helpers\CsvExportHelper.cs" />
+    <Compile Include="Config\DatabaseConfig.cs" />
+    <Compile Include="Security\PasswordHasher.cs" />
+    <Compile Include="Data\Postgres\DbConnectionFactory.cs" />
+    <Compile Include="Data\Postgres\PostgresErrorTranslator.cs" />
+    <Compile Include="Services\AppServiceContainer.cs" />
     <Compile Include="Services\Reports\IReportService.cs" />
     <Compile Include="Services\Reports\InMemoryReportService.cs" />
     <Compile Include="Data\Mock\MockListingDataProvider.cs" />
@@ -307,6 +313,9 @@
       <DependentUpon>Settings.settings</DependentUpon>
       <DesignTimeSharedInput>True</DesignTimeSharedInput>
     </Compile>
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Npgsql" Version="8.0.9" />
   </ItemGroup>
   <ItemGroup>
     <None Include="App.config" />
