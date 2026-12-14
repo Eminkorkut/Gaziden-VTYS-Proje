@@ -1,13 +1,18 @@
 using System;
 using System.Drawing;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Gaziden_VTYS_Proje.Helpers;
+using Gaziden_VTYS_Proje.Models.Auth;
+using Gaziden_VTYS_Proje.Services;
 using Gaziden_VTYS_Proje.UI.Theme;
 
 namespace Gaziden_VTYS_Proje
 {
     public partial class RegisterForm : Form
     {
+        private readonly IAuthService _authService;
+
         private bool _firstNameFocused;
         private bool _lastNameFocused;
         private bool _emailFocused;
@@ -22,8 +27,19 @@ namespace Gaziden_VTYS_Proje
         private bool _passwordHasError;
         private bool _confirmPasswordHasError;
 
+        private bool _isSubmitting;
+
+        public string RegisteredEmail { get; private set; }
+
         public RegisterForm()
+            : this(null)
         {
+        }
+
+        public RegisterForm(IAuthService authService)
+        {
+            _authService = authService;
+
             InitializeComponent();
             ApplyTheme();
 
@@ -127,13 +143,18 @@ namespace Gaziden_VTYS_Proje
             txtConfirmPassword.UseSystemPasswordChar = mask;
         }
 
-        private void BtnRegister_Click(object sender, EventArgs e)
+        private async void BtnRegister_Click(object sender, EventArgs e)
         {
-            ValidateAndSubmit();
+            await ValidateAndSubmitAsync();
         }
 
         private void LnkLogin_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
         {
+            if (_isSubmitting)
+            {
+                return;
+            }
+
             DialogResult = DialogResult.Cancel;
             Close();
         }
@@ -180,8 +201,13 @@ namespace Gaziden_VTYS_Proje
             }
         }
 
-        private void ValidateAndSubmit()
+        private async Task ValidateAndSubmitAsync()
         {
+            if (_isSubmitting)
+            {
+                return;
+            }
+
             string firstName = txtFirstName.Text.Trim();
             string lastName = txtLastName.Text.Trim();
             string email = txtEmail.Text.Trim();
@@ -269,10 +295,105 @@ namespace Gaziden_VTYS_Proje
                 return;
             }
 
+            if (_authService == null)
+            {
+                RefreshInputBorders();
+                ShowValidationMessage("Kayıt servisi başlatılamadı. Uygulama yapılandırmasını kontrol edin.", isError: true);
+                return;
+            }
+
+            RegisterRequest request = new RegisterRequest
+            {
+                FirstName = firstName,
+                LastName = lastName,
+                Email = email,
+                Phone = phoneRaw,
+                Password = password,
+                ConfirmPassword = confirmPassword
+            };
+
+            _isSubmitting = true;
+            SetBusyState(true);
             RefreshInputBorders();
-            ShowValidationMessage(
-                "Form bilgileri doğrulandı. Gerçek kayıt işlemi veri tabanı entegrasyonu aşamasında etkinleştirilecektir.",
-                isError: false);
+            ShowStatusMessage("Hesabınız oluşturuluyor...");
+
+            RegisterResult result;
+            try
+            {
+                result = await _authService.RegisterAsync(request);
+            }
+            catch (Exception)
+            {
+                result = RegisterResult.Failure("Kayıt işlemi sırasında beklenmeyen bir hata oluştu.");
+            }
+            finally
+            {
+                _isSubmitting = false;
+                if (!IsDisposed)
+                {
+                    SetBusyState(false);
+                }
+            }
+
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            if (!result.IsSuccess)
+            {
+                string errorMessage = string.IsNullOrWhiteSpace(result.ErrorMessage)
+                    ? "Kayıt işlemi tamamlanamadı."
+                    : result.ErrorMessage;
+
+                if (errorMessage.IndexOf("e-posta", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    SetFieldError(ref _emailHasError, txtEmail, errorMessage, selectAll: true);
+                }
+                else
+                {
+                    RefreshInputBorders();
+                    ShowValidationMessage(errorMessage, isError: true);
+                }
+
+                return;
+            }
+
+            RegisteredEmail = email.Trim().ToLowerInvariant();
+            txtPassword.Clear();
+            txtConfirmPassword.Clear();
+            RefreshInputBorders();
+            ShowValidationMessage("Hesabınız başarıyla oluşturuldu.", isError: false);
+
+            MessageBox.Show(
+                this,
+                "Hesabınız başarıyla oluşturuldu. Giriş ekranına yönlendiriliyorsunuz.",
+                "Gaziden — Kayıt Başarılı",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+
+        private void SetBusyState(bool busy)
+        {
+            txtFirstName.Enabled = !busy;
+            txtLastName.Enabled = !busy;
+            txtEmail.Enabled = !busy;
+            txtPhone.Enabled = !busy;
+            txtPassword.Enabled = !busy;
+            txtConfirmPassword.Enabled = !busy;
+            chkShowPassword.Enabled = !busy;
+            btnRegister.Enabled = !busy;
+            lnkLogin.Enabled = !busy;
+            UseWaitCursor = busy;
+        }
+
+        private void ShowStatusMessage(string message)
+        {
+            lblValidation.ForeColor = AppTheme.TextSecondary;
+            lblValidation.Text = message;
         }
 
         private static bool IsValidPersonName(string value)

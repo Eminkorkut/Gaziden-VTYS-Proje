@@ -7,8 +7,8 @@ using Gaziden_VTYS_Proje.Security;
 namespace Gaziden_VTYS_Proje.Services
 {
     /// <summary>
-    /// Uygulamanın veri erişim ve güvenlik çekirdek bileşenlerini tek merkezden oluşturan sade composition root.
-    /// Faz 6.2 kapsamında yalnızca altyapı bileşenlerini yönetir; domain servisleri Faz 6.3-6.5'te eklenecektir.
+    /// Uygulamanın veri erişim, güvenlik ve kimlik doğrulama bileşenlerini tek merkezden oluşturan composition root.
+    /// Tek bir NpgsqlDataSource (DbConnectionFactory) örneğini tüm repository ve servislerle paylaşır.
     /// </summary>
     public sealed class AppServiceContainer : IDisposable
     {
@@ -17,6 +17,9 @@ namespace Gaziden_VTYS_Proje.Services
         public DatabaseConfig DatabaseConfig { get; private set; }
         public DbConnectionFactory ConnectionFactory { get; private set; }
         public PasswordHasher PasswordHasher { get; private set; }
+        public SessionManager SessionManager { get; private set; }
+        public AuthRepository AuthRepository { get; private set; }
+        public IAuthService AuthService { get; private set; }
 
         public AppServiceContainer(DatabaseConfig databaseConfig)
         {
@@ -28,6 +31,9 @@ namespace Gaziden_VTYS_Proje.Services
             DatabaseConfig = databaseConfig;
             ConnectionFactory = new DbConnectionFactory(databaseConfig);
             PasswordHasher = new PasswordHasher();
+            SessionManager = new SessionManager();
+            AuthRepository = new AuthRepository(ConnectionFactory);
+            AuthService = new AuthService(AuthRepository, PasswordHasher, SessionManager);
         }
 
         /// <summary>
@@ -51,7 +57,11 @@ namespace Gaziden_VTYS_Proje.Services
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 0)
             {
-                // Deterministik kapatma sırası: önce NpgsqlDataSource havuzu serbest bırakılır
+                if (SessionManager != null)
+                {
+                    SessionManager.EndSession();
+                }
+
                 if (ConnectionFactory != null)
                 {
                     ConnectionFactory.Dispose();

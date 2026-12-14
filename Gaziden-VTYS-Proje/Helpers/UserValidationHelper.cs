@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 
@@ -65,6 +66,24 @@ namespace Gaziden_VTYS_Proje.Helpers
             if (trimmed.Length > 254 || trimmed.Contains(".."))
             {
                 return false;
+            }
+
+            foreach (char ch in trimmed)
+            {
+                if (ch == '\uFEFF' || ch == '\u200B' || char.IsControl(ch))
+                {
+                    return false;
+                }
+
+                UnicodeCategory category = CharUnicodeInfo.GetUnicodeCategory(ch);
+                if (category == UnicodeCategory.Format ||
+                    category == UnicodeCategory.Control ||
+                    category == UnicodeCategory.OtherNotAssigned ||
+                    category == UnicodeCategory.PrivateUse ||
+                    category == UnicodeCategory.Surrogate)
+                {
+                    return false;
+                }
             }
 
             return EmailPattern.IsMatch(trimmed);

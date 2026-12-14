@@ -1,38 +1,34 @@
 using System;
-using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using System.Windows.Forms;
-using Gaziden_VTYS_Proje.Data.Mock;
+using Gaziden_VTYS_Proje.Helpers;
 using Gaziden_VTYS_Proje.Models;
+using Gaziden_VTYS_Proje.Models.Auth;
+using Gaziden_VTYS_Proje.Services;
 using Gaziden_VTYS_Proje.UI.Theme;
 
 namespace Gaziden_VTYS_Proje
 {
     public partial class LoginForm : Form
     {
-        private static readonly Regex EmailPattern = new Regex(
-            @"^[^@\s]+@[^@\s]+\.[^@\s]+$",
-            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private readonly AppServiceContainer _serviceContainer;
 
         private bool _emailFocused;
         private bool _passwordFocused;
         private bool _emailHasError;
         private bool _passwordHasError;
         private bool _isRegisterOpen;
-#if DEBUG
-        private readonly PreviewAppContext _previewAppContext = new PreviewAppContext();
-        private bool _isMainPreviewOpen;
-        private bool _isAdminPreviewOpen;
-        private LinkLabel _lnkPreviewMain;
-        private LinkLabel _lnkPreviewAdmin;
-
-        public PreviewAppContext PreviewContext
-        {
-            get { return _previewAppContext; }
-        }
-#endif
+        private bool _isSubmitting;
 
         public LoginForm()
+            : this(null)
         {
+        }
+
+        public LoginForm(AppServiceContainer serviceContainer)
+        {
+            _serviceContainer = serviceContainer;
+
             InitializeComponent();
             ApplyTheme();
 
@@ -41,10 +37,6 @@ namespace Gaziden_VTYS_Proje
             BrandVisualHelper.EnableDoubleBuffering(pnlCard);
             BrandVisualHelper.EnableDoubleBuffering(pnlEmailInput);
             BrandVisualHelper.EnableDoubleBuffering(pnlPasswordInput);
-
-#if DEBUG
-            InitializeDebugPreviewLink();
-#endif
 
             Shown += LoginForm_Shown;
         }
@@ -103,9 +95,9 @@ namespace Gaziden_VTYS_Proje
             txtPassword.UseSystemPasswordChar = !chkShowPassword.Checked;
         }
 
-        private void BtnLogin_Click(object sender, EventArgs e)
+        private async void BtnLogin_Click(object sender, EventArgs e)
         {
-            ValidateAndSubmit();
+            await ValidateAndSubmitAsync();
         }
 
         private void LnkRegister_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
@@ -167,8 +159,13 @@ namespace Gaziden_VTYS_Proje
             }
         }
 
-        private void ValidateAndSubmit()
+        private async Task ValidateAndSubmitAsync()
         {
+            if (_isSubmitting)
+            {
+                return;
+            }
+
             string email = txtEmail.Text.Trim();
             string password = txtPassword.Text;
 
@@ -194,7 +191,7 @@ namespace Gaziden_VTYS_Proje
                 return;
             }
 
-            if (!IsValidEmailFormat(email))
+            if (!UserValidationHelper.IsValidEmail(email))
             {
                 _emailHasError = true;
                 RefreshInputBorders();
@@ -204,7 +201,7 @@ namespace Gaziden_VTYS_Proje
                 return;
             }
 
-            if (string.IsNullOrWhiteSpace(password))
+            if (string.IsNullOrEmpty(password))
             {
                 _passwordHasError = true;
                 RefreshInputBorders();
@@ -213,20 +210,109 @@ namespace Gaziden_VTYS_Proje
                 return;
             }
 
-            RefreshInputBorders();
-            ShowValidationMessage(
-                "Giriş bilgileri geçerli biçimde alındı. Kimlik doğrulama altyapısı sonraki aşamada entegre edilecektir.",
-                isError: false);
-        }
-
-        private static bool IsValidEmailFormat(string email)
-        {
-            if (string.IsNullOrWhiteSpace(email))
+            if (_serviceContainer == null || _serviceContainer.AuthService == null)
             {
-                return false;
+                RefreshInputBorders();
+                ShowValidationMessage("Kimlik doğrulama servisi başlatılamadı. Uygulama yapılandırmasını kontrol edin.", isError: true);
+                return;
             }
 
-            return EmailPattern.IsMatch(email);
+            _isSubmitting = true;
+            SetBusyState(true);
+            RefreshInputBorders();
+            ShowStatusMessage("Giriş doğrulanıyor...");
+
+            LoginResult result;
+            try
+            {
+                result = await _serviceContainer.AuthService.LoginAsync(email, password);
+            }
+            catch (Exception)
+            {
+                result = LoginResult.Failure("Giriş işlemi sırasında beklenmeyen bir hata oluştu.");
+            }
+            finally
+            {
+                _isSubmitting = false;
+                if (!IsDisposed)
+                {
+                    SetBusyState(false);
+                }
+            }
+
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            txtPassword.Clear();
+
+            if (!result.IsSuccess || result.Session == null)
+            {
+                _passwordHasError = true;
+                RefreshInputBorders();
+                ShowValidationMessage(
+                    string.IsNullOrWhiteSpace(result.ErrorMessage)
+                        ? "E-posta adresi veya şifre hatalı."
+                        : result.ErrorMessage,
+                    isError: true);
+                txtPassword.Focus();
+                return;
+            }
+
+            RefreshInputBorders();
+            ShowValidationMessage("Kimlik doğrulama başarılı.", isError: false);
+
+            ShowAuthenticatedTransitionNotice(result);
+        }
+
+        private void ShowAuthenticatedTransitionNotice(LoginResult result)
+        {
+            SessionContext session = result.Session;
+            string roleText = session.Role == UserRole.Admin
+                ? "Yönetici (Admin)"
+                : "Standart Kullanıcı (User)";
+
+            string routeText = result.TargetRoute == AuthTargetRoute.AdminWorkspace
+                ? "AdminForm (Yönetici Paneli)"
+                : "MainForm (Kullanıcı Paneli)";
+
+            MessageBox.Show(
+                this,
+                "PostgreSQL kimlik doğrulaması başarıyla tamamlandı.\n\n" +
+                "Kullanıcı  : " + session.FullName + "\n" +
+                "E-posta    : " + session.Email + "\n" +
+                "Rol        : " + roleText + "\n" +
+                "Hedef Ekran: " + routeText + "\n\n" +
+                "Not: MainForm ve AdminForm ekranlarının gerçek PostgreSQL veri erişim katmanına bağlanması Faz 6.4 ve Faz 6.5 kapsamında gerçekleştirilecektir. Gerçek oturum ile bellek içi önizleme verileri güvenlik ve veri tutarlılığı gereği karıştırılmamaktadır.\n\n" +
+                "Tamam butonuna bastığınızda aktif oturum güvenli şekilde sonlandırılacaktır.",
+                "Gaziden — Oturum Doğrulandı",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+
+            if (_serviceContainer != null && _serviceContainer.AuthService != null)
+            {
+                _serviceContainer.AuthService.Logout();
+            }
+
+            ShowValidationMessage("Oturum güvenli şekilde sonlandırıldı.", isError: false);
+            txtPassword.Focus();
+        }
+
+        private void SetBusyState(bool busy)
+        {
+            txtEmail.Enabled = !busy;
+            txtPassword.Enabled = !busy;
+            chkShowPassword.Enabled = !busy;
+            btnLogin.Enabled = !busy;
+            lnkRegister.Enabled = !busy;
+            UseWaitCursor = busy;
+        }
+
+        private void ShowStatusMessage(string message)
+        {
+            lblValidation.ForeColor = AppTheme.TextSecondary;
+            lblValidation.Text = message;
         }
 
         private void ShowValidationMessage(string message, bool isError)
@@ -248,19 +334,27 @@ namespace Gaziden_VTYS_Proje
 
         private void OpenRegisterForm()
         {
-            if (_isRegisterOpen)
+            if (_isRegisterOpen || _isSubmitting)
             {
                 return;
             }
 
             _isRegisterOpen = true;
+            string newlyRegisteredEmail = null;
+            DialogResult dialogResult = DialogResult.Cancel;
+
             try
             {
                 Hide();
 
-                using (RegisterForm registerForm = new RegisterForm())
+                IAuthService authService = _serviceContainer != null ? _serviceContainer.AuthService : null;
+                using (RegisterForm registerForm = new RegisterForm(authService))
                 {
-                    registerForm.ShowDialog();
+                    dialogResult = registerForm.ShowDialog();
+                    if (dialogResult == DialogResult.OK)
+                    {
+                        newlyRegisteredEmail = registerForm.RegisteredEmail;
+                    }
                 }
             }
             finally
@@ -270,141 +364,24 @@ namespace Gaziden_VTYS_Proje
                 {
                     Show();
                     Activate();
-                    txtEmail.Focus();
+
+                    if (dialogResult == DialogResult.OK && !string.IsNullOrWhiteSpace(newlyRegisteredEmail))
+                    {
+                        txtEmail.Text = newlyRegisteredEmail;
+                        txtPassword.Clear();
+                        _emailHasError = false;
+                        _passwordHasError = false;
+                        RefreshInputBorders();
+                        ShowValidationMessage("Hesabınız oluşturuldu. Yeni bilgilerinizle giriş yapabilirsiniz.", isError: false);
+                        txtPassword.Focus();
+                    }
+                    else
+                    {
+                        txtEmail.Focus();
+                    }
                 }
             }
         }
-
-#if DEBUG
-        private void InitializeDebugPreviewLink()
-        {
-            FlowLayoutPanel pnlDebugLinks = new FlowLayoutPanel();
-            pnlDebugLinks.Name = "pnlDebugPreviewLinks";
-            pnlDebugLinks.AutoSize = true;
-            pnlDebugLinks.Anchor = AnchorStyles.None;
-            pnlDebugLinks.FlowDirection = FlowDirection.LeftToRight;
-            pnlDebugLinks.WrapContents = false;
-            pnlDebugLinks.Margin = new Padding(0, 10, 0, 0);
-
-            _lnkPreviewMain = new LinkLabel();
-            _lnkPreviewMain.Name = "lnkPreviewMain";
-            _lnkPreviewMain.Text = "Ana Sayfayı Önizle (DEBUG)";
-            _lnkPreviewMain.AutoSize = true;
-            _lnkPreviewMain.Cursor = Cursors.Hand;
-            _lnkPreviewMain.Font = new System.Drawing.Font(AppTheme.FontFamily, 8.5F, System.Drawing.FontStyle.Regular);
-            _lnkPreviewMain.LinkBehavior = LinkBehavior.HoverUnderline;
-            _lnkPreviewMain.LinkColor = AppTheme.TextSecondary;
-            _lnkPreviewMain.ActiveLinkColor = AppTheme.Dark;
-            _lnkPreviewMain.VisitedLinkColor = AppTheme.TextSecondary;
-            _lnkPreviewMain.Margin = new Padding(0, 0, 10, 0);
-            _lnkPreviewMain.LinkClicked += LnkPreviewMain_LinkClicked;
-
-            Label lblDebugSep = new Label();
-            lblDebugSep.Text = "|";
-            lblDebugSep.AutoSize = true;
-            lblDebugSep.ForeColor = AppTheme.Border;
-            lblDebugSep.Font = new System.Drawing.Font(AppTheme.FontFamily, 8.5F, System.Drawing.FontStyle.Regular);
-            lblDebugSep.Margin = new Padding(0, 0, 10, 0);
-
-            _lnkPreviewAdmin = new LinkLabel();
-            _lnkPreviewAdmin.Name = "lnkPreviewAdmin";
-            _lnkPreviewAdmin.Text = "Yönetici Panelini Önizle (DEBUG)";
-            _lnkPreviewAdmin.AutoSize = true;
-            _lnkPreviewAdmin.Cursor = Cursors.Hand;
-            _lnkPreviewAdmin.Font = new System.Drawing.Font(AppTheme.FontFamily, 8.5F, System.Drawing.FontStyle.Regular);
-            _lnkPreviewAdmin.LinkBehavior = LinkBehavior.HoverUnderline;
-            _lnkPreviewAdmin.LinkColor = AppTheme.Dark;
-            _lnkPreviewAdmin.ActiveLinkColor = AppTheme.TextPrimary;
-            _lnkPreviewAdmin.VisitedLinkColor = AppTheme.Dark;
-            _lnkPreviewAdmin.Margin = new Padding(0);
-            _lnkPreviewAdmin.LinkClicked += LnkPreviewAdmin_LinkClicked;
-
-            pnlDebugLinks.Controls.Add(_lnkPreviewMain);
-            pnlDebugLinks.Controls.Add(lblDebugSep);
-            pnlDebugLinks.Controls.Add(_lnkPreviewAdmin);
-
-            int rowIndex = tlpForm.RowCount;
-            tlpForm.RowCount = rowIndex + 1;
-            tlpForm.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            tlpForm.Controls.Add(pnlDebugLinks, 0, rowIndex);
-        }
-
-        private void LnkPreviewMain_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
-        {
-            OpenMainFormPreview();
-        }
-
-        private void LnkPreviewAdmin_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
-        {
-            OpenAdminFormPreview();
-        }
-
-        private void OpenMainFormPreview()
-        {
-            if (_isMainPreviewOpen || _isAdminPreviewOpen || _isRegisterOpen)
-            {
-                return;
-            }
-
-            _isMainPreviewOpen = true;
-            try
-            {
-                Hide();
-
-                SessionContext userSession = SessionContext.CreatePreviewUserSession(MockListingDataProvider.PreviewUserId);
-                using (MainForm mainForm = new MainForm(_previewAppContext, userSession))
-                {
-                    mainForm.ShowDialog();
-                }
-            }
-            finally
-            {
-                _isMainPreviewOpen = false;
-                if (!IsDisposed)
-                {
-                    Show();
-                    Activate();
-                    txtEmail.Focus();
-                }
-            }
-        }
-
-        private void OpenAdminFormPreview()
-        {
-            if (_isAdminPreviewOpen || _isMainPreviewOpen || _isRegisterOpen)
-            {
-                return;
-            }
-
-            _isAdminPreviewOpen = true;
-            try
-            {
-                Hide();
-
-                SessionContext adminSession = SessionContext.CreatePreviewAdminSession(InMemoryUserStore.PreviewAdminUserId);
-                using (AdminForm adminForm = new AdminForm(_previewAppContext, adminSession))
-                {
-                    adminForm.ShowDialog();
-                }
-            }
-            finally
-            {
-                _isAdminPreviewOpen = false;
-                if (!IsDisposed)
-                {
-                    Show();
-                    Activate();
-                    txtEmail.Focus();
-                }
-            }
-        }
-
-        protected override void OnFormClosed(FormClosedEventArgs e)
-        {
-            base.OnFormClosed(e);
-            _previewAppContext.Dispose();
-        }
-#endif
 
         private void PnlCard_Paint(object sender, PaintEventArgs e)
         {
