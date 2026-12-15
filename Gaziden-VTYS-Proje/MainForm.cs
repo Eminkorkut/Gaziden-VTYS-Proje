@@ -423,33 +423,57 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToMyListings()
         {
-            if (_isPostgresMode)
-            {
-                ShowPlannedFeatureInfo("İlanlarım (Faz 6.4.4)");
-                return;
-            }
-
             if (_activeControl != _myListingsControl && !CanLeaveActiveControl())
             {
                 return;
             }
 
+            bool createdNow = false;
             if (_myListingsControl == null || _myListingsControl.IsDisposed)
             {
                 _myListingsControl = new MyListingsControl();
                 _myListingsControl.Dock = DockStyle.Fill;
-                _myListingsControl.SetListingStore(_listingStore);
+                if (_isPostgresMode)
+                {
+                    _myListingsControl.SetPostgresServices(
+                        _serviceContainer.ListingService,
+                        _serviceContainer.SessionManager);
+                    _myListingsControl.SessionInvalidated += MyListingsControl_SessionInvalidated;
+                }
+                else
+                {
+                    _myListingsControl.SetListingStore(_listingStore);
+                }
                 _myListingsControl.CreateListingRequested += MyListingsControl_CreateListingRequested;
                 _myListingsControl.ViewListingRequested += MyListingsControl_ViewListingRequested;
                 _myListingsControl.EditListingRequested += MyListingsControl_EditListingRequested;
+                createdNow = true;
             }
-            else
+            else if (!_isPostgresMode)
             {
                 _myListingsControl.RefreshData();
             }
 
             ShowContentControl(_myListingsControl);
             SetActiveNavigationButton(btnMyListings);
+
+            if (_isPostgresMode && !createdNow)
+            {
+                TriggerMyListingsRefreshAsync(null);
+            }
+        }
+
+        private async void TriggerMyListingsRefreshAsync(int? selectListingId)
+        {
+            if (_myListingsControl != null && !_myListingsControl.IsDisposed)
+            {
+                await _myListingsControl.RefreshPostgresAsync(selectListingId);
+            }
+        }
+
+        private void MyListingsControl_SessionInvalidated(object sender, EventArgs e)
+        {
+            HandleSessionInvalidated();
         }
 
         public void NavigateToProfile()
@@ -569,9 +593,11 @@ namespace Gaziden_VTYS_Proje
 
             if (_myListingsControl != null)
             {
+                _myListingsControl.CancelPendingOperations();
                 _myListingsControl.CreateListingRequested -= MyListingsControl_CreateListingRequested;
                 _myListingsControl.ViewListingRequested -= MyListingsControl_ViewListingRequested;
                 _myListingsControl.EditListingRequested -= MyListingsControl_EditListingRequested;
+                _myListingsControl.SessionInvalidated -= MyListingsControl_SessionInvalidated;
                 if (!_myListingsControl.IsDisposed)
                 {
                     _myListingsControl.Dispose();
@@ -710,7 +736,7 @@ namespace Gaziden_VTYS_Proje
 
         private void MyListingsControl_ViewListingRequested(object sender, int listingId)
         {
-            OpenListingDetailById(listingId);
+            OpenListingDetailById(listingId, ownerAccess: true);
         }
 
         private void MyListingsControl_EditListingRequested(object sender, int listingId)
@@ -722,6 +748,42 @@ namespace Gaziden_VTYS_Proje
         {
             if (_isEditOpen || _isCreateOpen || _isDetailOpen)
             {
+                return;
+            }
+
+            if (_isPostgresMode)
+            {
+                _isEditOpen = true;
+                bool invalidated = false;
+                bool saved = false;
+                try
+                {
+                    using (EditListingForm editForm = new EditListingForm(
+                        _serviceContainer.CatalogService,
+                        _serviceContainer.ListingService,
+                        _serviceContainer.SessionManager,
+                        listingId))
+                    {
+                        DialogResult dr = editForm.ShowDialog(this);
+                        invalidated = editForm.SessionInvalidated;
+                        saved = dr == DialogResult.OK && editForm.WasSaved;
+                    }
+                }
+                finally
+                {
+                    _isEditOpen = false;
+                }
+
+                if (invalidated)
+                {
+                    HandleSessionInvalidated();
+                    return;
+                }
+
+                if (saved && _myListingsControl != null && !_myListingsControl.IsDisposed)
+                {
+                    TriggerMyListingsRefreshAsync(listingId);
+                }
                 return;
             }
 
@@ -792,7 +854,7 @@ namespace Gaziden_VTYS_Proje
             OpenListingDetail(listing);
         }
 
-        public void OpenListingDetailById(int listingId, ListingPreviewModel previewOverride = null)
+        public void OpenListingDetailById(int listingId, ListingPreviewModel previewOverride = null, bool ownerAccess = false)
         {
             if (_isDetailOpen)
             {
@@ -808,7 +870,8 @@ namespace Gaziden_VTYS_Proje
                     using (ListingDetailForm detailForm = new ListingDetailForm(
                         _serviceContainer.ListingService,
                         _serviceContainer.SessionManager,
-                        listingId))
+                        listingId,
+                        ownerAccess))
                     {
                         detailForm.ShowDialog(this);
                         detailInvalidatedSession = detailForm.SessionInvalidated;
@@ -907,19 +970,60 @@ namespace Gaziden_VTYS_Proje
 
         public void OpenCreateListingForm()
         {
-            if (_isPostgresMode)
-            {
-                ShowPlannedFeatureInfo("İlan Ver (Faz 6.4.4)");
-                return;
-            }
-
-            if (_isCreateOpen || _isDetailOpen)
+            if (_isCreateOpen || _isDetailOpen || _isEditOpen)
             {
                 return;
             }
 
             if (!CanLeaveActiveControl())
             {
+                return;
+            }
+
+            if (_isPostgresMode)
+            {
+                _isCreateOpen = true;
+                bool invalidated = false;
+                int createdId = 0;
+                bool created = false;
+                try
+                {
+                    using (CreateListingForm createForm = new CreateListingForm(
+                        _serviceContainer.CatalogService,
+                        _serviceContainer.ListingService,
+                        _serviceContainer.SessionManager))
+                    {
+                        DialogResult dr = createForm.ShowDialog(this);
+                        invalidated = createForm.SessionInvalidated;
+                        if (dr == DialogResult.OK && createForm.PublishedListingId > 0)
+                        {
+                            created = true;
+                            createdId = createForm.PublishedListingId;
+                        }
+                    }
+                }
+                finally
+                {
+                    _isCreateOpen = false;
+                }
+
+                if (invalidated)
+                {
+                    HandleSessionInvalidated();
+                    return;
+                }
+
+                if (created)
+                {
+                    if (_activeControl == _myListingsControl)
+                    {
+                        TriggerMyListingsRefreshAsync(createdId);
+                    }
+                    else
+                    {
+                        NavigateToHome();
+                    }
+                }
                 return;
             }
 

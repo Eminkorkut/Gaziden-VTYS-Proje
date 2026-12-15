@@ -130,3 +130,57 @@ Aşağıdaki senaryolar kullanıcı tarafından canlı WinForms uygulamasında d
 #### C. Sonraki Fazlara Bırakılan Kapsam ve Kontrollü Testler
 - Görünür olmayan kendi ilanlarına erişim politikası: **Faz 6.4.4** kapsamında genişletilecektir.
 - Pasif katalog senaryosu, uzun süreli bellek tüketimi, GDI+ kaynak yönetimi ve aktif oturum sırasında rol değişikliği testleri: **Faz 6.4.7** kontrollü test kapsamına alınmıştır.
+
+
+---
+
+## Faz 6.4.4 — PostgreSQL İlan CRUD ve Görsel Yönetimi Entegrasyonu
+
+### 1. Yeni ve Genişletilen Bileşenler
+- **Yeni model dosyası:** `Models/ListingWriteModels.cs` (`CreateListingDbCommand`, `UpdateListingDbCommand`, `CreateListingDbResult`, `ListingMutationResult`, `MyListingsReadResult`, `ListingForEditReadResult`, `ListingImageValidator`).
+- **Genişletilen modeller:** `Models/ListingDraftModel.cs` (`CategoryId`, `CityId`, `DistrictId`, `ExistingImageId`, `RawBytes`, `MimeType`, `OwnsDisplayImage`).
+- **Genişletilen repository (`Data/Postgres/ListingRepository.cs`):**
+  - Sahip bazlı okuma (`owner_id = @owner_id`): `GetOwnerListingsAsync`, `GetOwnerCoverImagesByListingIdsAsync`, `GetOwnerListingDetailByIdAsync`, `GetOwnerGalleryImagesByListingIdAsync`.
+  - 4 Stored Procedure yazma metodu (`CommandType.Text`, açık `CALL`, açık `NpgsqlTransaction` `CommitAsync`/`RollbackAsync`): `CreateListingAsync` (`sp_create_listing`), `UpdateListingAsync` (`sp_update_listing`), `DeleteListingAsync` (`sp_delete_listing`), `ChangeListingStatusAsync` (`sp_change_listing_status`).
+- **Genişletilen servis (`Services/ListingService.cs`):** `GetMyListingsAsync`, `GetMyListingDetailAsync`, `GetMyListingForEditAsync`, `CreateListingAsync`, `UpdateListingAsync`, `ChangeListingStatusAsync`, `DeleteListingAsync` — tümü `User` rolü ve canlı `ValidateCurrentSessionAsync()` zorunluluğu taşır.
+- **Ekran entegrasyonları:** `CreateListingForm.cs`, `EditListingForm.cs`, `MyListingsControl.cs`, `ListingDetailForm.cs` (`ownerAccess`), `MainForm.cs` (`İlanlarım` ve `İlan Ver` etkinleştirildi; `Favorilerim` ve `Profilim` Faz 6.4.5/6.4.6'ya bırakıldı).
+
+### 2. Transaction, Optimistic Concurrency ve Fotoğraf Yönetimi
+- Her yazma metodu kendi `NpgsqlTransaction(IsolationLevel.ReadCommitted)` sınırı içinde çalışır; ertelenmiş constraint trigger'lar (`trg_listing_images_integrity`, `trg_vehicle_require_listing`) `CommitAsync` sırasında denetlenir, hata halinde `RollbackAsync` çalışır. `40001` ve `40P01` hatalarında otomatik retry yapılmaz; ağ/iptal durumunda belirsiz commit uyarısı (`IsCommitOutcomeUncertain`) verilir.
+- `EditListingForm` orijinal `ConcurrencyUpdatedAt` (`DateTimeOffset?`) değerini tam hassasiyetle saklar; `p_check_concurrency = TRUE` ile gönderir; `SQLSTATE 40001` çakışmasında kullanıcının verisini silmeden yeniden yükleme seçeneği sunar.
+- Fotoğraflar `ListingImageValidator` ile boyut (`<= 10 MiB`), piksel üst sınırı (`<= 12000`), JPEG/PNG binary signature (`FF D8 FF` / `89 50 4E 47 0D 0A 1A 0A`) ve kapak sırası (`display_order = 1`) bakımından doğrulanır. Düzenlemede fotoğraf imzası değişmediyse `p_replace_images = FALSE` gönderilerek mevcut `BYTEA` verileri yeniden yazılmaz.
+- Pasif katalog referansları `EditListingForm` açılışında `CatalogService.GetCategoryByIdAsync` / `GetBrandByIdAsync` / `GetModelByIdAsync` ile korunur (`(Pasif - Mevcut)`), yeni seçim olarak yalnızca aktif kataloglar sunulur.
+
+### 3. Kontrollü Native İlan CRUD Smoke Test Komutu (Opt-In)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File database\setup\test_listing_write_smoke.ps1 -Configuration Release -AllowWrite
+```
+
+*(Varsayılan olarak `-AllowWrite` olmadan çalışmaz; Bölüm A tek transaction ROLLBACK, Bölüm B ise tek geçici ilanla COMMIT + `finally` içinde garantili `sp_delete_listing` temizliği yapar. Mevcut seed kayıtlarına dokunmaz; PostgreSQL identity sequence değerlerinin rollback/delete ile geri sarılmadığı unutulmamalıdır.)*
+
+### 4. Doğrulama Sonuçları (Faz 6.4.4)
+
+#### A. Doğrulanmış Native ve Otomatik Test Sonuçları
+- **`test_listing_write_smoke.ps1 -Configuration Release -AllowWrite`:** **PASS** (`Process Exit Code: 0`)
+  - `Phase A Rollback TX`: **PASS**
+  - `Phase B Create Commit`: **PASS**
+  - `Update & SQLSTATE 40001`: **PASS**
+  - `Auth & Owner 42501`: **PASS**
+  - `Delete Cleanup`: **PASS** (`listing_id = 1073`)
+  - `Resource Disposal`: **Completed**
+- **Çevrimdışı testler:** **56/56 PASS** (`8/8` Faz 6.4.4 + `10/10` Faz 6.4.3 + `11/11` Faz 6.4.2 + `27/27` Faz 6.3).
+- **Debug ve Release MSBuild:** `0` hata, `0` uyarı.
+
+#### B. Kullanıcı Tarafından Onaylanan Manuel WinForms Testleri
+Aşağıdaki senaryolar kullanıcı tarafından canlı WinForms uygulamasında doğrulanmış ve onaylanmıştır:
+- Yeni ilan oluşturma (`CreateListingForm` -> `sp_create_listing`).
+- Mevcut ilanı düzenleme (`EditListingForm` -> `sp_update_listing`).
+- İlan fotoğrafı değiştirme ve kaydetme.
+- İlan durum yönetimi: pasifleştirme (`Active -> Inactive`), yeniden aktifleştirme (`Inactive -> Active`) ve satıldı durumuna geçirme (`Active / Inactive -> Sold`).
+- İlan silme (`sp_delete_listing`).
+
+#### C. Sonraki Fazlara Bırakılan Kapsam ve Kontrollü Testler
+- `Favorilerim` yazma/listeleme entegrasyonu: **Faz 6.4.5** kapsamında gerçekleştirilecektir.
+- `Profilim` ve parola değiştirme ekranı entegrasyonu: **Faz 6.4.6** kapsamında gerçekleştirilecektir.
+- Kapsamlı regresyon testleri ve pasif katalog senaryosu testleri (ek olarak uzun süreli bellek/GDI+ ve aktif oturum rol değişikliği): **Faz 6.4.7** kontrollü test kapsamına bırakılmıştır.

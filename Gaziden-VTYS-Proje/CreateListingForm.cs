@@ -6,15 +6,37 @@ using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
+using Gaziden_VTYS_Proje.Security;
+using Gaziden_VTYS_Proje.Services;
 using Gaziden_VTYS_Proje.UI.Theme;
 
 namespace Gaziden_VTYS_Proje
 {
     public partial class CreateListingForm : Form
     {
+        protected sealed class CatalogOptionItem
+        {
+            public int? Id { get; private set; }
+            public string Label { get; private set; }
+            public bool IsActive { get; private set; }
+
+            public CatalogOptionItem(int? id, string label, bool isActive = true)
+            {
+                Id = id;
+                Label = label ?? string.Empty;
+                IsActive = isActive;
+            }
+
+            public override string ToString()
+            {
+                return Label;
+            }
+        }
         protected const string SelectPrompt = "Seçiniz...";
         protected const int MaxPhotos = 10;
         protected const long MaxPhotoBytes = 10L * 1024L * 1024L;
@@ -45,6 +67,10 @@ namespace Gaziden_VTYS_Proje
 
         protected readonly InMemoryListingStore _listingStore;
         protected readonly InMemoryUserStore _userStore;
+        protected readonly CatalogService _catalogService;
+        protected readonly ListingService _listingService;
+        protected readonly SessionManager _sessionManager;
+        protected readonly bool _isPostgresMode;
         protected readonly ListingDraftModel _draft = new ListingDraftModel();
         protected readonly bool[] _completedSteps = new bool[5];
         protected readonly Font _stepFontActive = new Font(AppTheme.FontFamilySemibold, 9.5F, FontStyle.Bold);
@@ -54,9 +80,13 @@ namespace Gaziden_VTYS_Proje
         protected bool _isInitializing;
         protected bool _isDirty;
         protected bool _isPublished;
+        protected bool _isSubmitting;
         protected bool _isCancellingConfirmed;
+        protected CancellationTokenSource _wizardCts;
 
         public ListingEditorMode EditorMode { get; protected set; }
+        public int PublishedListingId { get; protected set; }
+        public bool SessionInvalidated { get; protected set; }
 
 #if DEBUG
         private Button _btnAddDebugPhoto;
@@ -78,6 +108,237 @@ namespace Gaziden_VTYS_Proje
         public CreateListingForm(InMemoryListingStore listingStore)
             : this(listingStore, null)
         {
+        }
+
+        public CreateListingForm(CatalogService catalogService, ListingService listingService, SessionManager sessionManager)
+        {
+            if (catalogService == null)
+            {
+                throw new ArgumentNullException("catalogService");
+            }
+
+            if (listingService == null)
+            {
+                throw new ArgumentNullException("listingService");
+            }
+
+            if (sessionManager == null)
+            {
+                throw new ArgumentNullException("sessionManager");
+            }
+
+            EditorMode = ListingEditorMode.Create;
+            _catalogService = catalogService;
+            _listingService = listingService;
+            _sessionManager = sessionManager;
+            _isPostgresMode = true;
+
+            InitializeComponent();
+            BuildStepFormFields();
+            ApplyTheme();
+
+            BrandVisualHelper.EnableDoubleBuffering(pnlHeader);
+            BrandVisualHelper.EnableDoubleBuffering(pnlSteps);
+            BrandVisualHelper.EnableDoubleBuffering(pnlStepContent);
+            BrandVisualHelper.EnableDoubleBuffering(picCoverPreview);
+
+            previewCard.IsPreviewOnly = true;
+
+            if (!IsInDesignMode())
+            {
+                InitializeStaticOptionsForPostgres();
+                GoToStep(0);
+                Shown += CreateListingForm_Shown;
+            }
+        }
+
+        private async void CreateListingForm_Shown(object sender, EventArgs e)
+        {
+            if (!_isPostgresMode || IsInDesignMode())
+            {
+                return;
+            }
+
+            await OnPostgresFormShownAsync();
+        }
+
+        protected virtual async Task OnPostgresFormShownAsync()
+        {
+            await LoadInitialPostgresCatalogsAsync();
+        }
+
+        private void InitializeStaticOptionsForPostgres()
+        {
+            _isInitializing = true;
+            try
+            {
+                int currentYear = DateTime.Today.Year;
+                nudModelYear.Minimum = 1950;
+                nudModelYear.Maximum = currentYear;
+                nudModelYear.Value = currentYear;
+
+                PopulateCatalogCombo(cmbCategory, new List<CatalogOptionItem>(), includePrompt: true);
+                PopulateCatalogCombo(cmbBrand, new List<CatalogOptionItem>(), includePrompt: true);
+                PopulateCatalogCombo(cmbModel, new List<CatalogOptionItem>(), includePrompt: true);
+
+                PopulateComboWithPrompt(cmbBodyType, MockVehicleCatalog.BodyTypes);
+                PopulateComboWithPrompt(cmbColor, MockVehicleCatalog.Colors);
+                PopulateComboWithPrompt(cmbVehicleCondition, MockVehicleCatalog.VehicleConditions);
+                PopulateComboWithPrompt(cmbFuelType, MockVehicleCatalog.FuelTypes);
+                PopulateComboWithPrompt(cmbTransmission, MockVehicleCatalog.Transmissions);
+
+                cmbDriveType.Items.Clear();
+                cmbDriveType.Items.AddRange(MockVehicleCatalog.DriveTypes);
+                cmbDriveType.SelectedIndex = cmbDriveType.Items.IndexOf("Belirtilmemiş");
+
+                PopulateComboWithPrompt(cmbHeavyDamage, MockVehicleCatalog.TriStateOptions);
+                PopulateComboWithPrompt(cmbExchange, MockVehicleCatalog.TriStateOptions);
+                PopulateComboWithPrompt(cmbWarranty, MockVehicleCatalog.TriStateOptions);
+
+                PopulateCatalogCombo(cmbCity, new List<CatalogOptionItem>(), includePrompt: true);
+                PopulateCatalogCombo(cmbDistrict, new List<CatalogOptionItem>(), includePrompt: true);
+
+                UpdateCharacterCounters();
+                RefreshPhotoGalleryUI();
+            }
+            finally
+            {
+                _isInitializing = false;
+            }
+        }
+
+        protected async Task LoadInitialPostgresCatalogsAsync()
+        {
+            CancellationTokenSource cts = ResetWizardCts();
+            UseWaitCursor = true;
+            try
+            {
+                List<VehicleCategoryModel> categories = await _catalogService.GetActiveCategoriesAsync(cts.Token);
+                List<VehicleBrandModel> brands = await _catalogService.GetActiveBrandsAsync(requireActiveModel: true, cancellationToken: cts.Token);
+                List<CityModel> cities = await _catalogService.GetCitiesAsync(cts.Token);
+
+                if (IsDisposed || !IsHandleCreated || cts.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                _isInitializing = true;
+                try
+                {
+                    List<CatalogOptionItem> catItems = new List<CatalogOptionItem>();
+                    for (int i = 0; i < categories.Count; i++)
+                    {
+                        catItems.Add(new CatalogOptionItem(categories[i].CategoryId, categories[i].Name, categories[i].IsActive));
+                    }
+                    PopulateCatalogCombo(cmbCategory, catItems, includePrompt: catItems.Count != 1);
+                    if (catItems.Count == 1 && cmbCategory.Items.Count > 0)
+                    {
+                        cmbCategory.SelectedIndex = 0;
+                    }
+
+                    List<CatalogOptionItem> brandItems = new List<CatalogOptionItem>();
+                    for (int i = 0; i < brands.Count; i++)
+                    {
+                        brandItems.Add(new CatalogOptionItem(brands[i].Id, brands[i].Name, brands[i].IsActive));
+                    }
+                    PopulateCatalogCombo(cmbBrand, brandItems, includePrompt: true);
+                    PopulateCatalogCombo(cmbModel, new List<CatalogOptionItem>(), includePrompt: true);
+
+                    List<CatalogOptionItem> cityItems = new List<CatalogOptionItem>();
+                    for (int i = 0; i < cities.Count; i++)
+                    {
+                        cityItems.Add(new CatalogOptionItem(cities[i].CityId, cities[i].Name, true));
+                    }
+                    PopulateCatalogCombo(cmbCity, cityItems, includePrompt: true);
+                    PopulateCatalogCombo(cmbDistrict, new List<CatalogOptionItem>(), includePrompt: true);
+                }
+                finally
+                {
+                    _isInitializing = false;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                SessionInvalidated = true;
+                Close();
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed)
+                {
+                    ShowValidation("Katalog bilgileri yüklenemedi: " + ex.Message);
+                }
+            }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    UseWaitCursor = false;
+                }
+            }
+        }
+
+        protected static void PopulateCatalogCombo(ComboBox combo, IEnumerable<CatalogOptionItem> items, bool includePrompt)
+        {
+            combo.Items.Clear();
+            if (includePrompt)
+            {
+                combo.Items.Add(new CatalogOptionItem(null, SelectPrompt, true));
+            }
+
+            foreach (CatalogOptionItem item in items)
+            {
+                combo.Items.Add(item);
+            }
+
+            if (combo.Items.Count > 0)
+            {
+                combo.SelectedIndex = 0;
+            }
+        }
+
+        protected static int GetSelectedCatalogId(ComboBox combo)
+        {
+            CatalogOptionItem opt = combo.SelectedItem as CatalogOptionItem;
+            return (opt != null && opt.Id.HasValue) ? opt.Id.Value : 0;
+        }
+
+        protected static void SelectCatalogOptionById(ComboBox combo, int id)
+        {
+            for (int i = 0; i < combo.Items.Count; i++)
+            {
+                CatalogOptionItem opt = combo.Items[i] as CatalogOptionItem;
+                if (opt != null && opt.Id.HasValue && opt.Id.Value == id)
+                {
+                    combo.SelectedIndex = i;
+                    return;
+                }
+            }
+        }
+
+        protected CancellationTokenSource ResetWizardCts()
+        {
+            CancellationTokenSource prev = _wizardCts;
+            CancellationTokenSource next = new CancellationTokenSource();
+            _wizardCts = next;
+            if (prev != null)
+            {
+                try
+                {
+                    if (!prev.IsCancellationRequested)
+                    {
+                        prev.Cancel();
+                    }
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+            return next;
         }
 
         public CreateListingForm(InMemoryListingStore listingStore, InMemoryUserStore userStore)
@@ -430,6 +691,12 @@ namespace Gaziden_VTYS_Proje
 
         protected static string GetSelectedValue(ComboBox combo)
         {
+            CatalogOptionItem catalogOpt = combo.SelectedItem as CatalogOptionItem;
+            if (catalogOpt != null)
+            {
+                return catalogOpt.Id.HasValue ? catalogOpt.Label : null;
+            }
+
             string selected = combo.SelectedItem as string;
             if (string.IsNullOrWhiteSpace(selected) || string.Equals(selected, SelectPrompt, StringComparison.Ordinal))
             {
@@ -488,7 +755,7 @@ namespace Gaziden_VTYS_Proje
             return MockVehicleCatalog.GetModelsByBrand(brandName);
         }
 
-        private void CmbBrand_SelectedIndexChanged(object sender, EventArgs e)
+        private async void CmbBrand_SelectedIndexChanged(object sender, EventArgs e)
         {
             if (_isInitializing)
             {
@@ -497,8 +764,75 @@ namespace Gaziden_VTYS_Proje
 
             _isDirty = true;
             ClearValidation();
+
+            if (_isPostgresMode)
+            {
+                int brandId = GetSelectedCatalogId(cmbBrand);
+                await LoadPostgresModelsForBrandAsync(brandId);
+                return;
+            }
+
             string brand = GetSelectedValue(cmbBrand);
             PopulateComboWithPrompt(cmbModel, GetAvailableModelNames(brand));
+        }
+
+        protected async Task LoadPostgresModelsForBrandAsync(int brandId)
+        {
+            _isInitializing = true;
+            try
+            {
+                PopulateCatalogCombo(cmbModel, new List<CatalogOptionItem>(), includePrompt: true);
+            }
+            finally
+            {
+                _isInitializing = false;
+            }
+
+            if (brandId <= 0)
+            {
+                return;
+            }
+
+            CancellationTokenSource cts = ResetWizardCts();
+            try
+            {
+                List<VehicleModelEntry> models = await _catalogService.GetActiveModelsAsync(brandId, cts.Token);
+                if (IsDisposed || !IsHandleCreated || cts.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                _isInitializing = true;
+                try
+                {
+                    List<CatalogOptionItem> items = new List<CatalogOptionItem>();
+                    for (int i = 0; i < models.Count; i++)
+                    {
+                        items.Add(new CatalogOptionItem(models[i].Id, models[i].Name, models[i].IsActive));
+                    }
+                    PopulateCatalogCombo(cmbModel, items, includePrompt: true);
+                }
+                finally
+                {
+                    _isInitializing = false;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                SessionInvalidated = true;
+                Close();
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed)
+                {
+                    ShowValidation("Modeller yüklenemedi: " + ex.Message);
+                }
+            }
         }
 
         private void CmbFuelType_SelectedIndexChanged(object sender, EventArgs e)
@@ -519,7 +853,7 @@ namespace Gaziden_VTYS_Proje
             }
         }
 
-        private void CmbCity_SelectedIndexChanged(object sender, EventArgs e)
+        private async void CmbCity_SelectedIndexChanged(object sender, EventArgs e)
         {
             if (_isInitializing)
             {
@@ -528,8 +862,75 @@ namespace Gaziden_VTYS_Proje
 
             _isDirty = true;
             ClearValidation();
+
+            if (_isPostgresMode)
+            {
+                int cityId = GetSelectedCatalogId(cmbCity);
+                await LoadPostgresDistrictsForCityAsync(cityId);
+                return;
+            }
+
             string city = GetSelectedValue(cmbCity);
             PopulateComboWithPrompt(cmbDistrict, MockVehicleCatalog.GetDistrictsByCity(city));
+        }
+
+        protected async Task LoadPostgresDistrictsForCityAsync(int cityId)
+        {
+            _isInitializing = true;
+            try
+            {
+                PopulateCatalogCombo(cmbDistrict, new List<CatalogOptionItem>(), includePrompt: true);
+            }
+            finally
+            {
+                _isInitializing = false;
+            }
+
+            if (cityId <= 0)
+            {
+                return;
+            }
+
+            CancellationTokenSource cts = ResetWizardCts();
+            try
+            {
+                List<DistrictModel> districts = await _catalogService.GetDistrictsAsync(cityId, cts.Token);
+                if (IsDisposed || !IsHandleCreated || cts.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                _isInitializing = true;
+                try
+                {
+                    List<CatalogOptionItem> items = new List<CatalogOptionItem>();
+                    for (int i = 0; i < districts.Count; i++)
+                    {
+                        items.Add(new CatalogOptionItem(districts[i].DistrictId, districts[i].Name, true));
+                    }
+                    PopulateCatalogCombo(cmbDistrict, items, includePrompt: true);
+                }
+                finally
+                {
+                    _isInitializing = false;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                SessionInvalidated = true;
+                Close();
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed)
+                {
+                    ShowValidation("İlçeler yüklenemedi: " + ex.Message);
+                }
+            }
         }
 
         private void TxtListingTitle_TextChanged(object sender, EventArgs e)
@@ -913,6 +1314,15 @@ namespace Gaziden_VTYS_Proje
 
         protected void SyncDraftFromInputs()
         {
+            if (_isPostgresMode)
+            {
+                _draft.CategoryId = GetSelectedCatalogId(cmbCategory);
+                _draft.BrandId = GetSelectedCatalogId(cmbBrand);
+                _draft.VehicleModelId = GetSelectedCatalogId(cmbModel);
+                _draft.CityId = GetSelectedCatalogId(cmbCity);
+                _draft.DistrictId = GetSelectedCatalogId(cmbDistrict);
+            }
+
             _draft.Category = GetSelectedValue(cmbCategory) ?? "Otomobil";
             _draft.Brand = GetSelectedValue(cmbBrand);
             _draft.Model = GetSelectedValue(cmbModel);
@@ -1043,12 +1453,27 @@ namespace Gaziden_VTYS_Proje
             {
                 // Dosyayı belleğe okuyarak kaynak dosya üzerinde kilit oluşmasını engelle
                 byte[] bytes = File.ReadAllBytes(normalizedPath);
-                using (MemoryStream ms = new MemoryStream(bytes))
+                if (bytes.Length <= 0 || bytes.Length > MaxPhotoBytes)
+                {
+                    errorMessage = string.Format(TrCulture, "Fotoğraf boyutu 10 MiB sınırını aşıyor veya dosya boş: {0}", fileName);
+                    return null;
+                }
+
+                string detectedMime = ListingImageValidator.DetectMimeTypeBySignature(bytes);
+                if (detectedMime == null)
+                {
+                    errorMessage = string.Format(TrCulture, "Dosya içeriği geçerli JPEG veya PNG imzası taşımıyor: {0}", fileName);
+                    return null;
+                }
+
+                using (MemoryStream ms = new MemoryStream(bytes, writable: false))
                 using (Image rawImage = Image.FromStream(ms, useEmbeddedColorManagement: false, validateImageData: true))
                 {
-                    if (rawImage.Width < 10 || rawImage.Height < 10)
+                    if (rawImage.Width < 10 || rawImage.Height < 10 ||
+                        rawImage.Width > ListingImageValidator.MaxImagePixelDimension ||
+                        rawImage.Height > ListingImageValidator.MaxImagePixelDimension)
                     {
-                        errorMessage = string.Format(TrCulture, "Görsel boyutları geçersiz: {0}", fileName);
+                        errorMessage = string.Format(TrCulture, "Görsel piksel boyutları geçersiz: {0}", fileName);
                         return null;
                     }
 
@@ -1058,7 +1483,10 @@ namespace Gaziden_VTYS_Proje
                     return new ListingDraftPhotoItem
                     {
                         SourcePath = normalizedPath,
-                        FileName = fileName,
+                        FileName = ListingImageValidator.SanitizeFileName(fileName, _draft.Photos.Count + 1),
+                        RawBytes = bytes,
+                        MimeType = detectedMime,
+                        OwnsDisplayImage = true,
                         DisplayImage = displayCopy,
                         ThumbnailImage = thumbCopy,
                         IsCover = false
@@ -1448,9 +1876,98 @@ namespace Gaziden_VTYS_Proje
             GoToNextStep();
         }
 
-        private void BtnPublish_Click(object sender, EventArgs e)
+        private async void BtnPublish_Click(object sender, EventArgs e)
         {
+            if (_isPostgresMode)
+            {
+                await PublishDraftPostgresAsync(showConfirmationDialog: true);
+                return;
+            }
+
             PublishDraft(showConfirmationDialog: true);
+        }
+
+        private async Task<bool> PublishDraftPostgresAsync(bool showConfirmationDialog)
+        {
+            if (_isPublished || _isSubmitting)
+            {
+                return false;
+            }
+
+            SyncDraftFromInputs();
+            if (!ValidateAllSteps())
+            {
+                return false;
+            }
+
+            _isSubmitting = true;
+            btnPublish.Enabled = false;
+            btnPrevious.Enabled = false;
+            btnCancel.Enabled = false;
+            UseWaitCursor = true;
+            lblValidation.ForeColor = AppTheme.TextSecondary;
+            lblValidation.Text = "İlan kaydediliyor...";
+
+            CancellationTokenSource cts = ResetWizardCts();
+            ListingMutationResult result;
+            try
+            {
+                result = await _listingService.CreateListingAsync(_draft, cts.Token);
+            }
+            finally
+            {
+                _isSubmitting = false;
+                if (!IsDisposed)
+                {
+                    UseWaitCursor = false;
+                    btnPrevious.Enabled = true;
+                    btnCancel.Enabled = true;
+                }
+            }
+
+            if (IsDisposed)
+            {
+                return false;
+            }
+
+            if (result.SessionInvalidated)
+            {
+                SessionInvalidated = true;
+                _isCancellingConfirmed = true;
+                MessageBox.Show(
+                    this,
+                    result.ErrorMessage ?? "Oturumunuz geçersiz hale geldi. Lütfen tekrar giriş yapın.",
+                    "Gaziden — Oturum",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                DialogResult = DialogResult.Cancel;
+                Close();
+                return false;
+            }
+
+            if (!result.IsSuccess)
+            {
+                btnPublish.Enabled = true;
+                ShowValidation(result.ErrorMessage ?? "İlan oluşturulamadı.");
+                return false;
+            }
+
+            PublishedListingId = result.CreatedListingId;
+            _isPublished = true;
+
+            if (showConfirmationDialog)
+            {
+                MessageBox.Show(
+                    this,
+                    string.Format(TrCulture, "İlanınız başarıyla yayımlandı (İlan No: #{0}).", result.CreatedListingId),
+                    "Gaziden — İlan Yayımlandı",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            }
+
+            DialogResult = DialogResult.OK;
+            Close();
+            return true;
         }
 
         private void BtnCancel_Click(object sender, EventArgs e)
@@ -1499,7 +2016,23 @@ namespace Gaziden_VTYS_Proje
 
         private void CleanupWizardResources()
         {
-            if (!_isPublished)
+            if (_wizardCts != null)
+            {
+                try
+                {
+                    if (!_wizardCts.IsCancellationRequested)
+                    {
+                        _wizardCts.Cancel();
+                    }
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                _wizardCts.Dispose();
+                _wizardCts = null;
+            }
+
+            if (_isPostgresMode || !_isPublished)
             {
                 _draft.DisposeAllPhotos();
             }

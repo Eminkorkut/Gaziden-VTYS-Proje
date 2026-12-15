@@ -137,6 +137,7 @@
     <Compile Include="Models\ListingDraftModel.cs" />
     <Compile Include="Models\ListingFilterCriteria.cs" />
     <Compile Include="Models\ListingBinaryImage.cs" />
+    <Compile Include="Models\ListingWriteModels.cs" />
     <Compile Include="Models\ListingStatus.cs" />
     <Compile Include="Models\ListingModerationStatus.cs" />
     <Compile Include="Models\ListingEditorMode.cs" />

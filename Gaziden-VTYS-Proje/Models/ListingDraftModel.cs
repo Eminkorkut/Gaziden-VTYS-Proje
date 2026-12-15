@@ -13,6 +13,10 @@ namespace Gaziden_VTYS_Proje.Models
         public string FileName { get; set; }
         public string PerspectiveKey { get; set; }
         public bool IsExisting { get; set; }
+        public int? ExistingImageId { get; set; }
+        public byte[] RawBytes { get; set; }
+        public string MimeType { get; set; }
+        public bool OwnsDisplayImage { get; set; }
 
         /// <summary>
         /// Yeni yüklenen (taslağa ait) tam boy görüntüdür. Mevcut ilan görsellerinde null kalır.
@@ -60,7 +64,7 @@ namespace Gaziden_VTYS_Proje.Models
 
         public void Dispose()
         {
-            if (!IsExisting && DisplayImage != null)
+            if ((!IsExisting || OwnsDisplayImage) && DisplayImage != null)
             {
                 DisplayImage.Dispose();
                 DisplayImage = null;
@@ -80,6 +84,7 @@ namespace Gaziden_VTYS_Proje.Models
     public class ListingDraftModel
     {
         // Adım 1 - Araç Bilgileri
+        public int CategoryId { get; set; }
         public string Category { get; set; }
         public int BrandId { get; set; }
         public int VehicleModelId { get; set; }
@@ -106,7 +111,9 @@ namespace Gaziden_VTYS_Proje.Models
         public string Title { get; set; }
         public string Description { get; set; }
         public decimal Price { get; set; }
+        public int CityId { get; set; }
         public string City { get; set; }
+        public int DistrictId { get; set; }
         public string District { get; set; }
 
         // Adım 4 - Fotoğraflar

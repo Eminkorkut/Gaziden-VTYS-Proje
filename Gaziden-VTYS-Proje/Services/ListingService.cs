@@ -373,6 +373,763 @@ namespace Gaziden_VTYS_Proje.Services
             }
         }
 
+        public async Task<MyListingsReadResult> GetMyListingsAsync(
+            CancellationToken cancellationToken = default(CancellationToken))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            SessionContext session = _sessionManager.CurrentSession;
+            if (session == null || !session.IsAuthenticated || session.Role != UserRole.User)
+            {
+                return new MyListingsReadResult
+                {
+                    IsSuccess = false,
+                    SessionInvalidated = true,
+                    ErrorMessage = "Oturumunuz sona ermiş. Lütfen tekrar giriş yapın."
+                };
+            }
+
+            List<ListingPreviewModel> listings = null;
+            try
+            {
+                UserRoleStatusSnapshot liveState = await _authService.ValidateCurrentSessionAsync(cancellationToken).ConfigureAwait(false);
+                if (liveState == null || liveState.Status != UserStatus.Active || liveState.Role != UserRole.User || !_sessionManager.IsSessionActive(session))
+                {
+                    return new MyListingsReadResult
+                    {
+                        IsSuccess = false,
+                        SessionInvalidated = true,
+                        ErrorMessage = "Hesabınızın oturumu artık geçerli değil. Lütfen tekrar giriş yapın."
+                    };
+                }
+
+                listings = await _listingRepository.GetOwnerListingsAsync(session.UserId, cancellationToken).ConfigureAwait(false);
+
+                string partialWarning = null;
+                if (listings.Count > 0)
+                {
+                    int[] ids = new int[listings.Count];
+                    for (int i = 0; i < listings.Count; i++)
+                    {
+                        ids[i] = listings[i].Id;
+                    }
+
+                    try
+                    {
+                        Dictionary<int, ListingBinaryImage> covers = await _listingRepository
+                            .GetOwnerCoverImagesByListingIdsAsync(session.UserId, ids, cancellationToken)
+                            .ConfigureAwait(false);
+
+                        if (covers.Count > 0)
+                        {
+                            Dictionary<int, Bitmap> decoded = await DecodeCoverBitmapsAsync(covers, cancellationToken).ConfigureAwait(false);
+                            for (int i = 0; i < listings.Count; i++)
+                            {
+                                Bitmap bmp;
+                                if (decoded.TryGetValue(listings[i].Id, out bmp))
+                                {
+                                    listings[i].CoverImage = bmp;
+                                }
+                            }
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        DisposePreviewListImages(listings);
+                        throw;
+                    }
+                    catch (Exception)
+                    {
+                        partialWarning = "Bazı ilan kapak görselleri yüklenemedi; varsayılan önizleme gösteriliyor.";
+                    }
+                }
+
+                if (!_sessionManager.IsSessionActive(session))
+                {
+                    DisposePreviewListImages(listings);
+                    return new MyListingsReadResult
+                    {
+                        IsSuccess = false,
+                        SessionInvalidated = true,
+                        ErrorMessage = "Oturumunuz sonlandırıldığı için veriler ekrana yansıtılmadı."
+                    };
+                }
+
+                int activeCount = 0;
+                int inactiveCount = 0;
+                int soldCount = 0;
+                for (int i = 0; i < listings.Count; i++)
+                {
+                    if (listings[i].Status == ListingStatus.Active) activeCount++;
+                    else if (listings[i].Status == ListingStatus.Inactive) inactiveCount++;
+                    else if (listings[i].Status == ListingStatus.Sold) soldCount++;
+                }
+
+                return new MyListingsReadResult
+                {
+                    IsSuccess = true,
+                    Listings = listings,
+                    TotalCount = listings.Count,
+                    ActiveCount = activeCount,
+                    InactiveCount = inactiveCount,
+                    SoldCount = soldCount,
+                    PartialWarning = partialWarning
+                };
+            }
+            catch (OperationCanceledException)
+            {
+                DisposePreviewListImages(listings);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                DisposePreviewListImages(listings);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException(cancellationToken);
+                }
+
+                DatabaseErrorInfo err = PostgresErrorTranslator.Translate(ex);
+                return new MyListingsReadResult
+                {
+                    IsSuccess = false,
+                    ErrorMessage = err.UserMessage
+                };
+            }
+        }
+
+        public async Task<ListingDetailReadResult> GetMyListingDetailAsync(
+            int listingId,
+            CancellationToken cancellationToken = default(CancellationToken))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            SessionContext session = _sessionManager.CurrentSession;
+            if (session == null || !session.IsAuthenticated || session.Role != UserRole.User)
+            {
+                return new ListingDetailReadResult
+                {
+                    IsSuccess = false,
+                    SessionInvalidated = true,
+                    ErrorMessage = "Oturumunuz sona ermiş. Lütfen tekrar giriş yapın."
+                };
+            }
+
+            if (listingId <= 0)
+            {
+                return new ListingDetailReadResult
+                {
+                    IsSuccess = false,
+                    NotFoundOrHidden = true,
+                    ErrorMessage = "Geçersiz ilan numarası.",
+                    SessionId = session.SessionId
+                };
+            }
+
+            ListingDetailModel detail = null;
+            try
+            {
+                UserRoleStatusSnapshot liveState = await _authService.ValidateCurrentSessionAsync(cancellationToken).ConfigureAwait(false);
+                if (liveState == null || liveState.Status != UserStatus.Active || liveState.Role != UserRole.User || !_sessionManager.IsSessionActive(session))
+                {
+                    return new ListingDetailReadResult
+                    {
+                        IsSuccess = false,
+                        SessionInvalidated = true,
+                        ErrorMessage = "Hesabınızın oturumu artık geçerli değil. Lütfen tekrar giriş yapın."
+                    };
+                }
+
+                detail = await _listingRepository.GetOwnerListingDetailByIdAsync(session.UserId, listingId, cancellationToken).ConfigureAwait(false);
+                if (detail == null || detail.Preview == null)
+                {
+                    return new ListingDetailReadResult
+                    {
+                        IsSuccess = false,
+                        NotFoundOrHidden = true,
+                        ErrorMessage = "Seçilen ilan bulunamadı veya bu ilana erişim yetkiniz yok.",
+                        SessionId = session.SessionId
+                    };
+                }
+
+                detail.Preview.IsFavorite = await _favoriteRepository
+                    .IsFavoriteAsync(session.UserId, listingId, cancellationToken)
+                    .ConfigureAwait(false);
+
+                string partialWarning = null;
+                try
+                {
+                    List<ListingBinaryImage> galleryRows = await _listingRepository
+                        .GetOwnerGalleryImagesByListingIdAsync(session.UserId, listingId, cancellationToken)
+                        .ConfigureAwait(false);
+
+                    detail.GalleryImages = await DecodeGalleryBitmapsAsync(galleryRows, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    DisposeDetailImages(detail);
+                    throw;
+                }
+                catch (Exception)
+                {
+                    partialWarning = "İlan fotoğraflarının bir kısmı yüklenemedi.";
+                }
+
+                if (!_sessionManager.IsSessionActive(session))
+                {
+                    DisposeDetailImages(detail);
+                    return new ListingDetailReadResult
+                    {
+                        IsSuccess = false,
+                        SessionInvalidated = true,
+                        ErrorMessage = "Oturumunuz sonlandırıldığı için ilan detayı kapatıldı."
+                    };
+                }
+
+                return new ListingDetailReadResult
+                {
+                    IsSuccess = true,
+                    Detail = detail,
+                    PartialWarning = partialWarning,
+                    SessionId = session.SessionId
+                };
+            }
+            catch (OperationCanceledException)
+            {
+                DisposeDetailImages(detail);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                DisposeDetailImages(detail);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException(cancellationToken);
+                }
+
+                DatabaseErrorInfo err = PostgresErrorTranslator.Translate(ex);
+                return new ListingDetailReadResult
+                {
+                    IsSuccess = false,
+                    ErrorMessage = err.UserMessage,
+                    SessionId = session.SessionId
+                };
+            }
+        }
+
+        public async Task<ListingForEditReadResult> GetMyListingForEditAsync(
+            int listingId,
+            CancellationToken cancellationToken = default(CancellationToken))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            SessionContext session = _sessionManager.CurrentSession;
+            if (session == null || !session.IsAuthenticated || session.Role != UserRole.User)
+            {
+                return new ListingForEditReadResult
+                {
+                    IsSuccess = false,
+                    SessionInvalidated = true,
+                    ErrorMessage = "Oturumunuz sona ermiş. Lütfen tekrar giriş yapın."
+                };
+            }
+
+            if (listingId <= 0)
+            {
+                return new ListingForEditReadResult
+                {
+                    IsSuccess = false,
+                    NotFoundOrForbidden = true,
+                    ErrorMessage = "Geçersiz ilan numarası."
+                };
+            }
+
+            try
+            {
+                UserRoleStatusSnapshot liveState = await _authService.ValidateCurrentSessionAsync(cancellationToken).ConfigureAwait(false);
+                if (liveState == null || liveState.Status != UserStatus.Active || liveState.Role != UserRole.User || !_sessionManager.IsSessionActive(session))
+                {
+                    return new ListingForEditReadResult
+                    {
+                        IsSuccess = false,
+                        SessionInvalidated = true,
+                        ErrorMessage = "Hesabınızın oturumu artık geçerli değil. Lütfen tekrar giriş yapın."
+                    };
+                }
+
+                ListingDetailModel detail = await _listingRepository.GetOwnerListingDetailByIdAsync(session.UserId, listingId, cancellationToken).ConfigureAwait(false);
+                if (detail == null || detail.Preview == null)
+                {
+                    return new ListingForEditReadResult
+                    {
+                        IsSuccess = false,
+                        NotFoundOrForbidden = true,
+                        ErrorMessage = "Düzenlenecek ilan bulunamadı veya bu ilanı düzenleme yetkiniz yok."
+                    };
+                }
+
+                if (detail.Preview.Status == ListingStatus.Sold)
+                {
+                    return new ListingForEditReadResult
+                    {
+                        IsSuccess = false,
+                        NotFoundOrForbidden = true,
+                        ErrorMessage = "Satıldı durumundaki ilanlar düzenlenemez."
+                    };
+                }
+
+                List<ListingBinaryImage> originalImages = await _listingRepository
+                    .GetOwnerGalleryImagesByListingIdAsync(session.UserId, listingId, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (!_sessionManager.IsSessionActive(session))
+                {
+                    return new ListingForEditReadResult
+                    {
+                        IsSuccess = false,
+                        SessionInvalidated = true,
+                        ErrorMessage = "Oturumunuz sonlandırıldığı için düzenleme ekranı açılamadı."
+                    };
+                }
+
+                return new ListingForEditReadResult
+                {
+                    IsSuccess = true,
+                    Detail = detail,
+                    OriginalImages = originalImages
+                };
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException(cancellationToken);
+                }
+
+                DatabaseErrorInfo err = PostgresErrorTranslator.Translate(ex);
+                return new ListingForEditReadResult
+                {
+                    IsSuccess = false,
+                    ErrorMessage = err.UserMessage
+                };
+            }
+        }
+
+        public async Task<ListingMutationResult> CreateListingAsync(
+            ListingDraftModel draft,
+            CancellationToken cancellationToken = default(CancellationToken))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            SessionContext session = _sessionManager.CurrentSession;
+            if (session == null || !session.IsAuthenticated || session.Role != UserRole.User)
+            {
+                return new ListingMutationResult
+                {
+                    IsSuccess = false,
+                    SessionInvalidated = true,
+                    ErrorMessage = "Oturumunuz sona ermiş. Lütfen tekrar giriş yapın."
+                };
+            }
+
+            if (draft == null)
+            {
+                return new ListingMutationResult
+                {
+                    IsSuccess = false,
+                    ErrorMessage = "İlan taslak verisi boş olamaz."
+                };
+            }
+
+            if (draft.ModelYear < short.MinValue || draft.ModelYear > short.MaxValue)
+            {
+                return new ListingMutationResult
+                {
+                    IsSuccess = false,
+                    ErrorMessage = "Model yılı geçerli aralıkta değil."
+                };
+            }
+
+            byte[][] imgData;
+            string[] imgNames;
+            string[] imgMimes;
+            short[] imgOrders;
+            string photoError = ListingImageValidator.BuildParallelArraysFromDraft(
+                draft.Photos,
+                out imgData,
+                out imgNames,
+                out imgMimes,
+                out imgOrders);
+            if (photoError != null)
+            {
+                return new ListingMutationResult
+                {
+                    IsSuccess = false,
+                    ErrorMessage = photoError
+                };
+            }
+
+            CreateListingDbCommand cmd = new CreateListingDbCommand
+            {
+                ModelId = draft.VehicleModelId,
+                CategoryId = draft.CategoryId,
+                DistrictId = draft.DistrictId,
+                TrimLevel = draft.TrimLevel,
+                ModelYear = (short)draft.ModelYear,
+                Mileage = draft.Mileage,
+                FuelType = draft.FuelType,
+                Transmission = draft.Transmission,
+                BodyType = draft.BodyType,
+                Color = draft.Color,
+                VehicleCondition = draft.VehicleCondition,
+                EngineDisplacementCc = draft.EngineDisplacementCc,
+                EnginePowerHp = draft.EnginePowerHp,
+                DriveType = draft.DriveType,
+                HasHeavyDamageRecord = draft.HasHeavyDamageRecord,
+                Title = draft.Title,
+                Description = draft.Description,
+                Price = draft.Price,
+                IsExchangeAvailable = draft.IsExchangeAvailable,
+                HasWarranty = draft.HasWarranty,
+                ImageData = imgData,
+                ImageFileNames = imgNames,
+                ImageMimeTypes = imgMimes,
+                ImageDisplayOrders = imgOrders
+            };
+
+            string cmdError = cmd.Validate();
+            if (cmdError != null)
+            {
+                return new ListingMutationResult
+                {
+                    IsSuccess = false,
+                    ErrorMessage = cmdError
+                };
+            }
+
+            try
+            {
+                UserRoleStatusSnapshot liveState = await _authService.ValidateCurrentSessionAsync(cancellationToken).ConfigureAwait(false);
+                if (liveState == null || liveState.Status != UserStatus.Active || liveState.Role != UserRole.User || !_sessionManager.IsSessionActive(session))
+                {
+                    return new ListingMutationResult
+                    {
+                        IsSuccess = false,
+                        SessionInvalidated = true,
+                        ErrorMessage = "Hesabınızın oturumu artık geçerli değil. Lütfen tekrar giriş yapın."
+                    };
+                }
+
+                CreateListingDbResult created = await _listingRepository
+                    .CreateListingAsync(session.UserId, cmd, cancellationToken)
+                    .ConfigureAwait(false);
+
+                return new ListingMutationResult
+                {
+                    IsSuccess = true,
+                    CreatedListingId = created.ListingId,
+                    CreatedVehicleId = created.VehicleId
+                };
+            }
+            catch (OperationCanceledException)
+            {
+                return new ListingMutationResult
+                {
+                    IsSuccess = false,
+                    IsCommitOutcomeUncertain = true,
+                    ErrorMessage = "İşlem iptal edildi. Veri tabanında tamamlanmış olabileceğinden otomatik tekrar denenmedi; lütfen İlanlarım listesini yenileyerek kontrol edin."
+                };
+            }
+            catch (Exception ex)
+            {
+                return TranslateMutationException(ex);
+            }
+        }
+
+        public async Task<ListingMutationResult> UpdateListingAsync(
+            int listingId,
+            DateTimeOffset? expectedUpdatedAt,
+            ListingDraftModel draft,
+            bool replaceImages,
+            CancellationToken cancellationToken = default(CancellationToken))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            SessionContext session = _sessionManager.CurrentSession;
+            if (session == null || !session.IsAuthenticated || session.Role != UserRole.User)
+            {
+                return new ListingMutationResult
+                {
+                    IsSuccess = false,
+                    SessionInvalidated = true,
+                    ErrorMessage = "Oturumunuz sona ermiş. Lütfen tekrar giriş yapın."
+                };
+            }
+
+            if (listingId <= 0 || draft == null)
+            {
+                return new ListingMutationResult
+                {
+                    IsSuccess = false,
+                    ErrorMessage = "Geçersiz ilan güncelleme isteği."
+                };
+            }
+
+            if (draft.ModelYear < short.MinValue || draft.ModelYear > short.MaxValue)
+            {
+                return new ListingMutationResult
+                {
+                    IsSuccess = false,
+                    ErrorMessage = "Model yılı geçerli aralıkta değil."
+                };
+            }
+
+            byte[][] imgData = null;
+            string[] imgNames = null;
+            string[] imgMimes = null;
+            short[] imgOrders = null;
+
+            if (replaceImages)
+            {
+                string photoError = ListingImageValidator.BuildParallelArraysFromDraft(
+                    draft.Photos,
+                    out imgData,
+                    out imgNames,
+                    out imgMimes,
+                    out imgOrders);
+                if (photoError != null)
+                {
+                    return new ListingMutationResult
+                    {
+                        IsSuccess = false,
+                        ErrorMessage = photoError
+                    };
+                }
+            }
+
+            UpdateListingDbCommand cmd = new UpdateListingDbCommand
+            {
+                ListingId = listingId,
+                ExpectedUpdatedAt = expectedUpdatedAt,
+                CheckConcurrency = true,
+                ModelId = draft.VehicleModelId,
+                CategoryId = draft.CategoryId,
+                DistrictId = draft.DistrictId,
+                TrimLevel = draft.TrimLevel,
+                ModelYear = (short)draft.ModelYear,
+                Mileage = draft.Mileage,
+                FuelType = draft.FuelType,
+                Transmission = draft.Transmission,
+                BodyType = draft.BodyType,
+                Color = draft.Color,
+                VehicleCondition = draft.VehicleCondition,
+                EngineDisplacementCc = draft.EngineDisplacementCc,
+                EnginePowerHp = draft.EnginePowerHp,
+                DriveType = draft.DriveType,
+                HasHeavyDamageRecord = draft.HasHeavyDamageRecord,
+                Title = draft.Title,
+                Description = draft.Description,
+                Price = draft.Price,
+                IsExchangeAvailable = draft.IsExchangeAvailable,
+                HasWarranty = draft.HasWarranty,
+                ReplaceImages = replaceImages,
+                ImageData = imgData,
+                ImageFileNames = imgNames,
+                ImageMimeTypes = imgMimes,
+                ImageDisplayOrders = imgOrders
+            };
+
+            string cmdError = cmd.Validate();
+            if (cmdError != null)
+            {
+                return new ListingMutationResult
+                {
+                    IsSuccess = false,
+                    ErrorMessage = cmdError
+                };
+            }
+
+            try
+            {
+                UserRoleStatusSnapshot liveState = await _authService.ValidateCurrentSessionAsync(cancellationToken).ConfigureAwait(false);
+                if (liveState == null || liveState.Status != UserStatus.Active || liveState.Role != UserRole.User || !_sessionManager.IsSessionActive(session))
+                {
+                    return new ListingMutationResult
+                    {
+                        IsSuccess = false,
+                        SessionInvalidated = true,
+                        ErrorMessage = "Hesabınızın oturumu artık geçerli değil. Lütfen tekrar giriş yapın."
+                    };
+                }
+
+                DateTimeOffset updatedAt = await _listingRepository
+                    .UpdateListingAsync(session.UserId, cmd, cancellationToken)
+                    .ConfigureAwait(false);
+
+                return new ListingMutationResult
+                {
+                    IsSuccess = true,
+                    UpdatedAt = updatedAt
+                };
+            }
+            catch (OperationCanceledException)
+            {
+                return new ListingMutationResult
+                {
+                    IsSuccess = false,
+                    IsCommitOutcomeUncertain = true,
+                    ErrorMessage = "Güncelleme işlemi iptal edildi. Sonuç belirsiz olduğundan otomatik tekrar denenmedi; lütfen İlanlarım listesini yenileyerek kontrol edin."
+                };
+            }
+            catch (Exception ex)
+            {
+                return TranslateMutationException(ex);
+            }
+        }
+
+        public async Task<ListingMutationResult> ChangeListingStatusAsync(
+            int listingId,
+            ListingStatus newStatus,
+            CancellationToken cancellationToken = default(CancellationToken))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            SessionContext session = _sessionManager.CurrentSession;
+            if (session == null || !session.IsAuthenticated || session.Role != UserRole.User)
+            {
+                return new ListingMutationResult
+                {
+                    IsSuccess = false,
+                    SessionInvalidated = true,
+                    ErrorMessage = "Oturumunuz sona ermiş. Lütfen tekrar giriş yapın."
+                };
+            }
+
+            if (listingId <= 0)
+            {
+                return new ListingMutationResult
+                {
+                    IsSuccess = false,
+                    ErrorMessage = "Geçersiz ilan numarası."
+                };
+            }
+
+            try
+            {
+                UserRoleStatusSnapshot liveState = await _authService.ValidateCurrentSessionAsync(cancellationToken).ConfigureAwait(false);
+                if (liveState == null || liveState.Status != UserStatus.Active || liveState.Role != UserRole.User || !_sessionManager.IsSessionActive(session))
+                {
+                    return new ListingMutationResult
+                    {
+                        IsSuccess = false,
+                        SessionInvalidated = true,
+                        ErrorMessage = "Hesabınızın oturumu artık geçerli değil. Lütfen tekrar giriş yapın."
+                    };
+                }
+
+                await _listingRepository
+                    .ChangeListingStatusAsync(session.UserId, listingId, newStatus, cancellationToken)
+                    .ConfigureAwait(false);
+
+                return new ListingMutationResult { IsSuccess = true };
+            }
+            catch (OperationCanceledException)
+            {
+                return new ListingMutationResult
+                {
+                    IsSuccess = false,
+                    IsCommitOutcomeUncertain = true,
+                    ErrorMessage = "Durum değişikliği iptal edildi. Lütfen İlanlarım listesini yenileyerek güncel durumu kontrol edin."
+                };
+            }
+            catch (Exception ex)
+            {
+                return TranslateMutationException(ex);
+            }
+        }
+
+        public async Task<ListingMutationResult> DeleteListingAsync(
+            int listingId,
+            CancellationToken cancellationToken = default(CancellationToken))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            SessionContext session = _sessionManager.CurrentSession;
+            if (session == null || !session.IsAuthenticated || session.Role != UserRole.User)
+            {
+                return new ListingMutationResult
+                {
+                    IsSuccess = false,
+                    SessionInvalidated = true,
+                    ErrorMessage = "Oturumunuz sona ermiş. Lütfen tekrar giriş yapın."
+                };
+            }
+
+            if (listingId <= 0)
+            {
+                return new ListingMutationResult
+                {
+                    IsSuccess = false,
+                    ErrorMessage = "Geçersiz ilan numarası."
+                };
+            }
+
+            try
+            {
+                UserRoleStatusSnapshot liveState = await _authService.ValidateCurrentSessionAsync(cancellationToken).ConfigureAwait(false);
+                if (liveState == null || liveState.Status != UserStatus.Active || liveState.Role != UserRole.User || !_sessionManager.IsSessionActive(session))
+                {
+                    return new ListingMutationResult
+                    {
+                        IsSuccess = false,
+                        SessionInvalidated = true,
+                        ErrorMessage = "Hesabınızın oturumu artık geçerli değil. Lütfen tekrar giriş yapın."
+                    };
+                }
+
+                await _listingRepository
+                    .DeleteListingAsync(session.UserId, listingId, cancellationToken)
+                    .ConfigureAwait(false);
+
+                return new ListingMutationResult { IsSuccess = true };
+            }
+            catch (OperationCanceledException)
+            {
+                return new ListingMutationResult
+                {
+                    IsSuccess = false,
+                    IsCommitOutcomeUncertain = true,
+                    ErrorMessage = "Silme işlemi iptal edildi. Lütfen İlanlarım listesini yenileyerek güncel durumu kontrol edin."
+                };
+            }
+            catch (Exception ex)
+            {
+                return TranslateMutationException(ex);
+            }
+        }
+
+        private static ListingMutationResult TranslateMutationException(Exception ex)
+        {
+            DatabaseErrorInfo err = PostgresErrorTranslator.Translate(ex);
+            bool uncertain = err.Category == DatabaseErrorCategory.ConnectionFailure ||
+                             err.Category == DatabaseErrorCategory.Timeout ||
+                             err.Category == DatabaseErrorCategory.UserCancelled;
+
+            return new ListingMutationResult
+            {
+                IsSuccess = false,
+                IsConcurrencyConflict = err.Category == DatabaseErrorCategory.ConcurrencyConflict,
+                IsCommitOutcomeUncertain = uncertain,
+                ErrorMessage = uncertain
+                    ? err.UserMessage + " İşlem sunucuda tamamlanmış olabileceğinden lütfen İlanlarım listesini yenileyerek kontrol edin."
+                    : err.UserMessage
+            };
+        }
+
         private static Task<Dictionary<int, Bitmap>> DecodeCoverBitmapsAsync(
             Dictionary<int, ListingBinaryImage> covers,
             CancellationToken cancellationToken)

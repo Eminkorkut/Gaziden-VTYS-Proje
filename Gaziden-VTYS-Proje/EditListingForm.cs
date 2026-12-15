@@ -2,9 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
+using Gaziden_VTYS_Proje.Security;
+using Gaziden_VTYS_Proje.Services;
 using Gaziden_VTYS_Proje.UI.Theme;
 
 namespace Gaziden_VTYS_Proje
@@ -13,6 +17,7 @@ namespace Gaziden_VTYS_Proje
     {
         private sealed class EditSnapshot
         {
+            public string Category;
             public string Brand;
             public string Model;
             public string TrimLevel;
@@ -43,6 +48,7 @@ namespace Gaziden_VTYS_Proje
         private readonly InMemoryUserStore _adminUserStore;
         private ListingStatus _editingStatus = ListingStatus.Active;
         private EditSnapshot _originalSnapshot;
+        private DateTimeOffset? _expectedUpdatedAt;
         private bool _isSaved;
         private bool _loadedSuccessfully;
 
@@ -67,6 +73,299 @@ namespace Gaziden_VTYS_Proje
         public EditListingForm(InMemoryListingStore listingStore, int listingId)
             : this(listingStore, null, null, listingId)
         {
+        }
+
+        public EditListingForm(
+            CatalogService catalogService,
+            ListingService listingService,
+            SessionManager sessionManager,
+            int listingId)
+            : base(catalogService, listingService, sessionManager)
+        {
+            EditorMode = ListingEditorMode.Edit;
+            _editingListingId = listingId;
+            _loadedSuccessfully = true;
+
+            InitializeEditComponents();
+            ApplyEditModeChrome();
+        }
+
+        protected override async Task OnPostgresFormShownAsync()
+        {
+            await LoadExistingListingPostgresAsync();
+        }
+
+        private async Task LoadExistingListingPostgresAsync()
+        {
+            CancellationTokenSource cts = ResetWizardCts();
+            UseWaitCursor = true;
+            lblTitle.Text = "İlan yükleniyor...";
+
+            ListingForEditReadResult editResult;
+            try
+            {
+                editResult = await _listingService.GetMyListingForEditAsync(_editingListingId, cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    UseWaitCursor = false;
+                }
+            }
+
+            if (IsDisposed || !IsHandleCreated)
+            {
+                return;
+            }
+
+            if (editResult == null || editResult.SessionInvalidated)
+            {
+                SessionInvalidated = true;
+                _isCancellingConfirmed = true;
+                MessageBox.Show(
+                    this,
+                    editResult != null && !string.IsNullOrWhiteSpace(editResult.ErrorMessage)
+                        ? editResult.ErrorMessage
+                        : "Oturumunuz geçersiz hale geldi. Lütfen tekrar giriş yapın.",
+                    "Gaziden — Oturum",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                DialogResult = DialogResult.Cancel;
+                Close();
+                return;
+            }
+
+            if (!editResult.IsSuccess || editResult.Detail == null || editResult.Detail.Preview == null)
+            {
+                _loadedSuccessfully = false;
+                _isCancellingConfirmed = true;
+                MessageBox.Show(
+                    this,
+                    editResult.ErrorMessage ?? "Düzenlenecek ilan yüklenemedi.",
+                    "Gaziden",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                DialogResult = DialogResult.Cancel;
+                Close();
+                return;
+            }
+
+            ListingDetailModel detail = editResult.Detail;
+            ListingPreviewModel preview = detail.Preview;
+            _editingStatus = preview.Status;
+            _expectedUpdatedAt = detail.ConcurrencyUpdatedAt;
+
+            List<VehicleCategoryModel> activeCategories;
+            List<VehicleBrandModel> activeBrands;
+            List<VehicleModelEntry> activeModels;
+            List<CityModel> cities;
+            List<DistrictModel> districts;
+            VehicleCategoryModel currentCategoryRef = null;
+            VehicleBrandModel currentBrandRef = null;
+            VehicleModelEntry currentModelRef = null;
+
+            UseWaitCursor = true;
+            try
+            {
+                activeCategories = await _catalogService.GetActiveCategoriesAsync(cts.Token);
+                activeBrands = await _catalogService.GetActiveBrandsAsync(requireActiveModel: true, cancellationToken: cts.Token);
+                activeModels = await _catalogService.GetActiveModelsAsync(preview.BrandId, cts.Token);
+                cities = await _catalogService.GetCitiesAsync(cts.Token);
+                districts = await _catalogService.GetDistrictsAsync(preview.CityId, cts.Token);
+
+                if (!activeCategories.Any(c => c.CategoryId == preview.CategoryId))
+                {
+                    currentCategoryRef = await _catalogService.GetCategoryByIdAsync(preview.CategoryId, cts.Token);
+                }
+
+                if (!activeBrands.Any(b => b.Id == preview.BrandId))
+                {
+                    currentBrandRef = await _catalogService.GetBrandByIdAsync(preview.BrandId, cts.Token);
+                }
+
+                if (!activeModels.Any(m => m.Id == preview.VehicleModelId))
+                {
+                    currentModelRef = await _catalogService.GetModelByIdAsync(preview.VehicleModelId, cts.Token);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                SessionInvalidated = true;
+                _isCancellingConfirmed = true;
+                Close();
+                return;
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed)
+                {
+                    _isCancellingConfirmed = true;
+                    MessageBox.Show(this, "Katalog bilgileri yüklenemedi: " + ex.Message, "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    Close();
+                }
+                return;
+            }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    UseWaitCursor = false;
+                }
+            }
+
+            if (IsDisposed || !IsHandleCreated)
+            {
+                return;
+            }
+
+            lblTitle.Text = "İlanı Düzenle";
+            Text = string.Format(TrCulture, "Gaziden - İlanı Düzenle (#{0})", preview.Id);
+            lblListingId.Text = string.Format(TrCulture, "İlan No: #{0}", preview.Id);
+            lblListingStatus.Text = preview.Status.ToTurkishText();
+            lblListingStatus.ForeColor = preview.Status == ListingStatus.Active ? AppTheme.Success : AppTheme.TextSecondary;
+
+            _isInitializing = true;
+            try
+            {
+                // Kategoriler (mevcut pasif kategori korunur)
+                List<CatalogOptionItem> catItems = new List<CatalogOptionItem>();
+                for (int i = 0; i < activeCategories.Count; i++)
+                {
+                    catItems.Add(new CatalogOptionItem(activeCategories[i].CategoryId, activeCategories[i].Name, true));
+                }
+                if (currentCategoryRef != null)
+                {
+                    catItems.Add(new CatalogOptionItem(currentCategoryRef.CategoryId, currentCategoryRef.Name + " (Pasif - Mevcut)", false));
+                }
+                PopulateCatalogCombo(cmbCategory, catItems, includePrompt: false);
+                SelectCatalogOptionById(cmbCategory, preview.CategoryId);
+
+                // Markalar (mevcut pasif marka korunur)
+                List<CatalogOptionItem> brandItems = new List<CatalogOptionItem>();
+                for (int i = 0; i < activeBrands.Count; i++)
+                {
+                    brandItems.Add(new CatalogOptionItem(activeBrands[i].Id, activeBrands[i].Name, true));
+                }
+                if (currentBrandRef != null)
+                {
+                    brandItems.Add(new CatalogOptionItem(currentBrandRef.Id, currentBrandRef.Name + " (Pasif - Mevcut)", false));
+                }
+                PopulateCatalogCombo(cmbBrand, brandItems, includePrompt: true);
+                SelectCatalogOptionById(cmbBrand, preview.BrandId);
+
+                // Modeller (mevcut pasif model korunur)
+                List<CatalogOptionItem> modelItems = new List<CatalogOptionItem>();
+                for (int i = 0; i < activeModels.Count; i++)
+                {
+                    modelItems.Add(new CatalogOptionItem(activeModels[i].Id, activeModels[i].Name, true));
+                }
+                if (currentModelRef != null)
+                {
+                    modelItems.Add(new CatalogOptionItem(currentModelRef.Id, currentModelRef.Name + " (Pasif - Mevcut)", false));
+                }
+                PopulateCatalogCombo(cmbModel, modelItems, includePrompt: true);
+                SelectCatalogOptionById(cmbModel, preview.VehicleModelId);
+
+                txtTrimLevel.Text = detail.TrimLevel ?? string.Empty;
+
+                if (preview.ModelYear < nudModelYear.Minimum) nudModelYear.Minimum = preview.ModelYear;
+                if (preview.ModelYear > nudModelYear.Maximum) nudModelYear.Maximum = preview.ModelYear;
+                nudModelYear.Value = preview.ModelYear;
+
+                nudMileage.Value = Math.Max(nudMileage.Minimum, Math.Min(nudMileage.Maximum, preview.Mileage));
+                SelectOrAddComboValue(cmbBodyType, detail.BodyType);
+                SelectOrAddComboValue(cmbColor, detail.Color);
+                SelectOrAddComboValue(cmbVehicleCondition, detail.VehicleCondition);
+
+                SelectOrAddComboValue(cmbFuelType, preview.FuelType);
+                SelectOrAddComboValue(cmbTransmission, preview.Transmission);
+
+                bool isElectric = string.Equals(preview.FuelType, "Elektrik", StringComparison.OrdinalIgnoreCase);
+                nudEngineDisplacement.Enabled = !isElectric;
+                nudEngineDisplacement.Value = (!isElectric && detail.EngineDisplacementCc.HasValue)
+                    ? Math.Max(nudEngineDisplacement.Minimum, Math.Min(nudEngineDisplacement.Maximum, detail.EngineDisplacementCc.Value))
+                    : 0;
+
+                nudEnginePower.Value = detail.EnginePowerHp.HasValue
+                    ? Math.Max(nudEnginePower.Minimum, Math.Min(nudEnginePower.Maximum, detail.EnginePowerHp.Value))
+                    : 0;
+
+                SelectOrAddComboValue(cmbDriveType, string.IsNullOrWhiteSpace(detail.DriveType) ? "Belirtilmemiş" : detail.DriveType);
+                SelectOrAddComboValue(cmbHeavyDamage, FormatNullableBoolOption(detail.HasHeavyDamageRecord));
+                SelectOrAddComboValue(cmbExchange, FormatNullableBoolOption(detail.IsExchangeAvailable));
+                SelectOrAddComboValue(cmbWarranty, FormatNullableBoolOption(detail.HasWarranty));
+
+                txtListingTitle.Text = preview.Title ?? string.Empty;
+                txtDescription.Text = detail.Description ?? string.Empty;
+                nudPrice.Value = Math.Max(nudPrice.Minimum, Math.Min(nudPrice.Maximum, preview.Price));
+
+                List<CatalogOptionItem> cityItems = new List<CatalogOptionItem>();
+                for (int i = 0; i < cities.Count; i++)
+                {
+                    cityItems.Add(new CatalogOptionItem(cities[i].CityId, cities[i].Name, true));
+                }
+                PopulateCatalogCombo(cmbCity, cityItems, includePrompt: true);
+                SelectCatalogOptionById(cmbCity, preview.CityId);
+
+                List<CatalogOptionItem> districtItems = new List<CatalogOptionItem>();
+                for (int i = 0; i < districts.Count; i++)
+                {
+                    districtItems.Add(new CatalogOptionItem(districts[i].DistrictId, districts[i].Name, true));
+                }
+                PopulateCatalogCombo(cmbDistrict, districtItems, includePrompt: true);
+                SelectCatalogOptionById(cmbDistrict, preview.DistrictId);
+
+                // Mevcut PostgreSQL fotoğraflarını ham BYTEA + decode edilmiş Bitmap olarak taslağa yükle
+                _draft.DisposeAllPhotos();
+                for (int i = 0; i < editResult.OriginalImages.Count; i++)
+                {
+                    ListingBinaryImage binImg = editResult.OriginalImages[i];
+                    Bitmap displayBmp = ListingImageDecoder.DecodeToOwnedBitmap(binImg.ImageData, MaxDisplayWidth, MaxDisplayHeight);
+                    Bitmap thumbBmp = ListingImageDecoder.DecodeToOwnedBitmap(binImg.ImageData, MaxThumbWidth, MaxThumbHeight);
+
+                    _draft.Photos.Add(new ListingDraftPhotoItem
+                    {
+                        IsExisting = true,
+                        ExistingImageId = binImg.ImageId,
+                        RawBytes = binImg.ImageData,
+                        MimeType = binImg.MimeType,
+                        OwnsDisplayImage = true,
+                        PerspectiveKey = "db_" + binImg.ImageId,
+                        FileName = string.IsNullOrWhiteSpace(binImg.FileName) ? "Görsel " + binImg.DisplayOrder : binImg.FileName,
+                        SourcePath = "db-image://" + binImg.ImageId,
+                        DisplayImage = displayBmp,
+                        ThumbnailImage = thumbBmp,
+                        IsCover = binImg.DisplayOrder == 1
+                    });
+                }
+
+                UpdateCharacterCounters();
+                RefreshPhotoGalleryUI();
+                SyncDraftFromInputs();
+
+                for (int s = 0; s < 4; s++)
+                {
+                    _completedSteps[s] = true;
+                }
+
+                _originalSnapshot = CaptureSnapshot();
+                _isDirty = false;
+            }
+            finally
+            {
+                _isInitializing = false;
+            }
+
+            GoToStep(0);
         }
 
         public EditListingForm(InMemoryListingStore listingStore, InMemoryUserStore userStore, SessionContext actingSession, int listingId)
@@ -338,6 +637,7 @@ namespace Gaziden_VTYS_Proje
 
             return new EditSnapshot
             {
+                Category = _draft.Category ?? string.Empty,
                 Brand = _draft.Brand ?? string.Empty,
                 Model = _draft.Model ?? string.Empty,
                 TrimLevel = _draft.TrimLevel ?? string.Empty,
@@ -373,6 +673,11 @@ namespace Gaziden_VTYS_Proje
             }
 
             EditSnapshot current = CaptureSnapshot();
+
+            if (!string.Equals(_originalSnapshot.Category, current.Category, StringComparison.Ordinal))
+            {
+                changes.Add(string.Format(TrCulture, "• Kategori: {0} → {1}", _originalSnapshot.Category, current.Category));
+            }
 
             if (!string.Equals(_originalSnapshot.Brand, current.Brand, StringComparison.Ordinal) ||
                 !string.Equals(_originalSnapshot.Model, current.Model, StringComparison.Ordinal))
@@ -628,9 +933,148 @@ namespace Gaziden_VTYS_Proje
             return true;
         }
 
-        private void BtnSaveChanges_Click(object sender, EventArgs e)
+        private async void BtnSaveChanges_Click(object sender, EventArgs e)
         {
+            if (_isPostgresMode)
+            {
+                await SaveChangesPostgresAsync(showConfirmationDialog: true);
+                return;
+            }
+
             SaveChanges(showConfirmationDialog: true);
+        }
+
+        private async Task<bool> SaveChangesPostgresAsync(bool showConfirmationDialog)
+        {
+            if (_isSaved || _isSubmitting)
+            {
+                return false;
+            }
+
+            SyncDraftFromInputs();
+            if (!ValidateAllSteps())
+            {
+                return false;
+            }
+
+            List<string> changes = ComputeChanges();
+            if (changes.Count == 0)
+            {
+                lblValidation.ForeColor = AppTheme.Dark;
+                lblValidation.Text = "Herhangi bir değişiklik yapılmadı.";
+                if (showConfirmationDialog)
+                {
+                    MessageBox.Show(
+                        this,
+                        "İlan üzerinde herhangi bir değişiklik yapılmadı.",
+                        "Gaziden",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                }
+                return false;
+            }
+
+            EditSnapshot currentSnapshot = CaptureSnapshot();
+            bool replaceImages = _originalSnapshot == null ||
+                                 !_originalSnapshot.PhotoSignature.SequenceEqual(currentSnapshot.PhotoSignature);
+
+            _isSubmitting = true;
+            btnSaveChanges.Enabled = false;
+            btnPrevious.Enabled = false;
+            btnCancel.Enabled = false;
+            UseWaitCursor = true;
+            lblValidation.ForeColor = AppTheme.TextSecondary;
+            lblValidation.Text = "Değişiklikler kaydediliyor...";
+
+            CancellationTokenSource cts = ResetWizardCts();
+            ListingMutationResult result;
+            try
+            {
+                result = await _listingService.UpdateListingAsync(
+                    _editingListingId,
+                    _expectedUpdatedAt,
+                    _draft,
+                    replaceImages,
+                    cts.Token);
+            }
+            finally
+            {
+                _isSubmitting = false;
+                if (!IsDisposed)
+                {
+                    UseWaitCursor = false;
+                    btnPrevious.Enabled = true;
+                    btnCancel.Enabled = true;
+                }
+            }
+
+            if (IsDisposed)
+            {
+                return false;
+            }
+
+            if (result.SessionInvalidated)
+            {
+                SessionInvalidated = true;
+                _isCancellingConfirmed = true;
+                MessageBox.Show(
+                    this,
+                    result.ErrorMessage ?? "Oturumunuz geçersiz hale geldi. Lütfen tekrar giriş yapın.",
+                    "Gaziden — Oturum",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                DialogResult = DialogResult.Cancel;
+                Close();
+                return false;
+            }
+
+            if (result.IsConcurrencyConflict)
+            {
+                btnSaveChanges.Enabled = true;
+                ShowValidation(result.ErrorMessage ?? "İlan başka bir oturum tarafından güncellenmiş.");
+
+                DialogResult reloadChoice = MessageBox.Show(
+                    this,
+                    "Bu ilan siz düzenlerken başka bir oturum tarafından güncellenmiş.\n\n" +
+                    "Güncel ilan verilerini şimdi yeniden yüklemek ister misiniz?\n" +
+                    "(Hayır seçerseniz mevcut ekranınızdaki veriler korunur.)",
+                    "Gaziden — Eşzamanlı Güncelleme Çakışması",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2);
+
+                if (reloadChoice == DialogResult.Yes)
+                {
+                    await LoadExistingListingPostgresAsync();
+                }
+
+                return false;
+            }
+
+            if (!result.IsSuccess)
+            {
+                btnSaveChanges.Enabled = true;
+                ShowValidation(result.ErrorMessage ?? "İlan güncellenemedi.");
+                return false;
+            }
+
+            _expectedUpdatedAt = result.UpdatedAt;
+            _isSaved = true;
+            _isPublished = true;
+
+            if (showConfirmationDialog)
+            {
+                MessageBox.Show(
+                    this,
+                    "İlan değişiklikleri başarıyla kaydedildi.",
+                    "Gaziden — İlan Güncellendi",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            }
+
+            DialogResult = DialogResult.OK;
+            Close();
+            return true;
         }
 
         private void BtnBackToListings_Click(object sender, EventArgs e)

@@ -20,6 +20,8 @@ namespace Gaziden_VTYS_Proje
         private const string SmokeTestArgument = "--db-smoke-test";
         private const string CatalogSmokeTestArgument = "--catalog-smoke-test";
         private const string ListingReadSmokeTestArgument = "--listing-read-smoke-test";
+        private const string ListingWriteSmokeTestArgument = "--listing-write-smoke-test";
+        private const string AllowWriteArgument = "--allow-write";
         private const string ProvisionSeedPasswordArgument = "--provision-seed-password";
         private const string DiagnosticArgument = "--diagnostic";
 
@@ -51,6 +53,13 @@ namespace Gaziden_VTYS_Proje
             {
                 ConfigureCliUtf8Streams();
                 return RunListingReadSmokeTest();
+            }
+
+            if (HasArgument(args, ListingWriteSmokeTestArgument))
+            {
+                ConfigureCliUtf8Streams();
+                bool allowWrite = HasArgument(args, AllowWriteArgument);
+                return RunListingWriteSmokeTest(allowWrite);
             }
 
             if (HasArgument(args, ProvisionSeedPasswordArgument))
@@ -842,6 +851,284 @@ namespace Gaziden_VTYS_Proje
                 {
                     container.Dispose();
                     Console.WriteLine("[LISTING-READ] Resource Disposal    : Completed");
+                }
+
+                Console.Out.Flush();
+                Console.Error.Flush();
+            }
+        }
+
+        private static int RunListingWriteSmokeTest(bool allowWrite)
+        {
+            if (!allowWrite)
+            {
+                Console.Error.WriteLine(
+                    "LISTING WRITE SMOKE TEST: BLOCKED -> Yazma testi varsayılan olarak kapalıdır. " +
+                    "Geçici test kaydı oluşturup temizlemek için --allow-write (veya -AllowWrite) ile açık onay verin.");
+                return 1;
+            }
+
+            AppServiceContainer container = null;
+            int committedListingId = 0;
+            const int testActorUserId = 1;
+            const int otherUserId = 2;
+
+            try
+            {
+                DatabaseConfig config = DatabaseConfig.LoadFromEnvironment();
+                Console.WriteLine("[LISTING-WRITE] Config                 : " + config.ToSafeSummary());
+
+                container = new AppServiceContainer(config);
+
+                DbSmokeTestResult connCheck = container.ConnectionFactory
+                    .RunSmokeTestAsync()
+                    .GetAwaiter()
+                    .GetResult();
+                if (!connCheck.IsSuccess)
+                {
+                    Console.Error.WriteLine("LISTING WRITE SMOKE TEST: FAIL -> " + (connCheck.ErrorMessage ?? "Bağlantı doğrulanamadı."));
+                    return 1;
+                }
+
+                Console.WriteLine("[LISTING-WRITE] Database / Role        : " + connCheck.DatabaseName + " / " + connCheck.CurrentUser);
+
+                CatalogRepository catalogRepo = container.CatalogRepository;
+                ListingRepository listingRepo = container.ListingRepository;
+
+                List<VehicleCategoryModel> cats = catalogRepo.GetActiveCategoriesAsync().GetAwaiter().GetResult();
+                List<VehicleBrandModel> brands = catalogRepo.GetActiveBrandsAsync(true).GetAwaiter().GetResult();
+                List<CityModel> cities = catalogRepo.GetCitiesAsync().GetAwaiter().GetResult();
+                if (cats.Count == 0 || brands.Count == 0 || cities.Count == 0)
+                {
+                    Console.Error.WriteLine("LISTING WRITE SMOKE TEST: FAIL -> Test için aktif katalog verisi bulunamadı.");
+                    return 1;
+                }
+
+                List<VehicleModelEntry> models = catalogRepo.GetActiveModelsByBrandIdAsync(brands[0].Id).GetAwaiter().GetResult();
+                List<DistrictModel> districts = catalogRepo.GetDistrictsByCityIdAsync(cities[0].CityId).GetAwaiter().GetResult();
+                if (models.Count == 0 || districts.Count == 0)
+                {
+                    Console.Error.WriteLine("LISTING WRITE SMOKE TEST: FAIL -> Test için aktif model/ilçe bulunamadı.");
+                    return 1;
+                }
+
+                byte[] validPng = Convert.FromBase64String(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=");
+
+                CreateListingDbCommand createCmd = new CreateListingDbCommand
+                {
+                    ModelId = models[0].Id,
+                    CategoryId = cats[0].CategoryId,
+                    DistrictId = districts[0].DistrictId,
+                    TrimLevel = "SmokeTest Paketi",
+                    ModelYear = (short)DateTime.Today.Year,
+                    Mileage = 12500,
+                    FuelType = "Benzin",
+                    Transmission = "Otomatik",
+                    BodyType = "Sedan",
+                    Color = "Beyaz",
+                    VehicleCondition = "İkinci El",
+                    EngineDisplacementCc = 1500,
+                    EnginePowerHp = 130,
+                    DriveType = "Önden Çekiş",
+                    HasHeavyDamageRecord = false,
+                    Title = "Gaziden Smoke Test Geçici İlan Kaydı",
+                    Description = "Bu ilan Faz 6.4.4 otomatik yazma testi için geçici olarak oluşturulmuş olup test sonunda silinecektir.",
+                    Price = 950000m,
+                    IsExchangeAvailable = false,
+                    HasWarranty = true,
+                    ImageData = new[] { validPng, validPng },
+                    ImageFileNames = new[] { "smoke_cover.png", "smoke_side.png" },
+                    ImageMimeTypes = new[] { ListingImageValidator.MimePng, ListingImageValidator.MimePng },
+                    ImageDisplayOrders = new short[] { 1, 2 }
+                };
+
+                // BÖLÜM A: Aynı bağlantı + tek transaction üzerinde ROLLBACK testi
+                using (NpgsqlConnection txConn = container.ConnectionFactory.OpenConnectionAsync().GetAwaiter().GetResult())
+                using (NpgsqlTransaction tx = txConn.BeginTransaction(System.Data.IsolationLevel.ReadCommitted))
+                {
+                    CreateListingDbResult rbCreated = listingRepo
+                        .CreateListingAsync(testActorUserId, createCmd, CancellationToken.None, txConn, tx)
+                        .GetAwaiter()
+                        .GetResult();
+                    if (rbCreated.ListingId <= 0 || rbCreated.VehicleId <= 0)
+                    {
+                        Console.Error.WriteLine("LISTING WRITE SMOKE TEST: FAIL -> Rollback testi geçerli ID döndürmedi.");
+                        return 1;
+                    }
+
+                    listingRepo.ChangeListingStatusAsync(testActorUserId, rbCreated.ListingId, ListingStatus.Inactive, CancellationToken.None, txConn, tx).GetAwaiter().GetResult();
+                    listingRepo.ChangeListingStatusAsync(testActorUserId, rbCreated.ListingId, ListingStatus.Active, CancellationToken.None, txConn, tx).GetAwaiter().GetResult();
+                    listingRepo.ChangeListingStatusAsync(testActorUserId, rbCreated.ListingId, ListingStatus.Sold, CancellationToken.None, txConn, tx).GetAwaiter().GetResult();
+
+                    // Sold -> Active reddi
+                    bool soldRejected = false;
+                    try
+                    {
+                        listingRepo.ChangeListingStatusAsync(testActorUserId, rbCreated.ListingId, ListingStatus.Active, CancellationToken.None, txConn, tx).GetAwaiter().GetResult();
+                    }
+                    catch (PostgresException pgEx)
+                    {
+                        soldRejected = pgEx.SqlState == "P0001";
+                    }
+                    if (!soldRejected)
+                    {
+                        Console.Error.WriteLine("LISTING WRITE SMOKE TEST: FAIL -> Sold -> Active geçişi P0001 ile reddedilmedi.");
+                        return 1;
+                    }
+
+                    tx.Rollback();
+                }
+
+                Console.WriteLine("[LISTING-WRITE] Phase A (Rollback TX)  : PASS (Create + Status + Sold Guard + Rollback)");
+
+                // BÖLÜM B: Gerçek COMMIT + ertelenmiş constraint trigger doğrulaması + kontrollü CLEANUP
+                CreateListingDbResult committed = listingRepo.CreateListingAsync(testActorUserId, createCmd).GetAwaiter().GetResult();
+                committedListingId = committed.ListingId;
+                Console.WriteLine("[LISTING-WRITE] Phase B Create Commit  : PASS (listing_id=" + committed.ListingId + ", vehicle_id=" + committed.VehicleId + ")");
+
+                ListingDetailModel createdDetail = listingRepo.GetOwnerListingDetailByIdAsync(testActorUserId, committedListingId).GetAwaiter().GetResult();
+                if (createdDetail == null || createdDetail.ConcurrencyUpdatedAt != null)
+                {
+                    Console.Error.WriteLine("LISTING WRITE SMOKE TEST: FAIL -> Yeni ilan detayı veya başlangıç NULL updated_at doğrulanamadı.");
+                    return 1;
+                }
+
+                // NULL updated_at ile güncelleme (fotoğraf değiştirmeden)
+                UpdateListingDbCommand upd1 = new UpdateListingDbCommand
+                {
+                    ListingId = committedListingId,
+                    ExpectedUpdatedAt = createdDetail.ConcurrencyUpdatedAt,
+                    CheckConcurrency = true,
+                    ModelId = createCmd.ModelId,
+                    CategoryId = createCmd.CategoryId,
+                    DistrictId = createCmd.DistrictId,
+                    TrimLevel = createCmd.TrimLevel,
+                    ModelYear = createCmd.ModelYear,
+                    Mileage = 13000,
+                    FuelType = createCmd.FuelType,
+                    Transmission = createCmd.Transmission,
+                    BodyType = createCmd.BodyType,
+                    Color = createCmd.Color,
+                    VehicleCondition = createCmd.VehicleCondition,
+                    EngineDisplacementCc = createCmd.EngineDisplacementCc,
+                    EnginePowerHp = createCmd.EnginePowerHp,
+                    DriveType = createCmd.DriveType,
+                    HasHeavyDamageRecord = createCmd.HasHeavyDamageRecord,
+                    Title = createCmd.Title + " (Güncel)",
+                    Description = createCmd.Description,
+                    Price = 975000m,
+                    IsExchangeAvailable = true,
+                    HasWarranty = true,
+                    ReplaceImages = false
+                };
+
+                DateTimeOffset firstUpdatedAt = listingRepo.UpdateListingAsync(testActorUserId, upd1).GetAwaiter().GetResult();
+
+                // Eski (NULL) updated_at ile 40001 concurrency çakışması testi
+                bool conflictCaught = false;
+                try
+                {
+                    listingRepo.UpdateListingAsync(testActorUserId, upd1).GetAwaiter().GetResult();
+                }
+                catch (PostgresException pgEx)
+                {
+                    conflictCaught = pgEx.SqlState == "40001";
+                }
+                if (!conflictCaught)
+                {
+                    Console.Error.WriteLine("LISTING WRITE SMOKE TEST: FAIL -> SQLSTATE 40001 optimistic concurrency çakışması yakalanmadı.");
+                    return 1;
+                }
+
+                // Güncel updated_at ile fotoğraf değiştirme (p_replace_images = TRUE)
+                upd1.ExpectedUpdatedAt = firstUpdatedAt;
+                upd1.ReplaceImages = true;
+                upd1.ImageData = new[] { validPng };
+                upd1.ImageFileNames = new[] { "smoke_replaced_cover.png" };
+                upd1.ImageMimeTypes = new[] { ListingImageValidator.MimePng };
+                upd1.ImageDisplayOrders = new short[] { 1 };
+                DateTimeOffset secondUpdatedAt = listingRepo.UpdateListingAsync(testActorUserId, upd1).GetAwaiter().GetResult();
+                if (secondUpdatedAt <= firstUpdatedAt)
+                {
+                    Console.Error.WriteLine("LISTING WRITE SMOKE TEST: FAIL -> Güncel updated_at ilerlemedi.");
+                    return 1;
+                }
+
+                Console.WriteLine("[LISTING-WRITE] Phase B Update & 40001 : PASS (NULL->TS1->40001->ReplaceImages->TS2)");
+
+                // Başka kullanıcı (user_id=2) ile yetkisiz düzenleme/durum/silme reddi (42501)
+                bool unauthStatus = false;
+                bool unauthDelete = false;
+                try { listingRepo.ChangeListingStatusAsync(otherUserId, committedListingId, ListingStatus.Inactive).GetAwaiter().GetResult(); }
+                catch (PostgresException pgEx) { unauthStatus = pgEx.SqlState == "42501"; }
+                try { listingRepo.DeleteListingAsync(otherUserId, committedListingId).GetAwaiter().GetResult(); }
+                catch (PostgresException pgEx) { unauthDelete = pgEx.SqlState == "42501"; }
+                if (!unauthStatus || !unauthDelete)
+                {
+                    Console.Error.WriteLine("LISTING WRITE SMOKE TEST: FAIL -> Başka kullanıcı müdahalesi 42501 ile reddedilmedi.");
+                    return 1;
+                }
+
+                // Active -> Inactive: ana sayfadan gizlenmeli, sahip detayında görünmeli
+                listingRepo.ChangeListingStatusAsync(testActorUserId, committedListingId, ListingStatus.Inactive).GetAwaiter().GetResult();
+                ListingDetailModel publicWhenInactive = listingRepo.GetVisibleListingDetailByIdAsync(committedListingId).GetAwaiter().GetResult();
+                ListingDetailModel ownerWhenInactive = listingRepo.GetOwnerListingDetailByIdAsync(testActorUserId, committedListingId).GetAwaiter().GetResult();
+                if (publicWhenInactive != null || ownerWhenInactive == null)
+                {
+                    Console.Error.WriteLine("LISTING WRITE SMOKE TEST: FAIL -> Pasif ilan görünürlük/sahiplik ayrımı başarısız.");
+                    return 1;
+                }
+
+                Console.WriteLine("[LISTING-WRITE] Phase B Auth & Owner   : PASS (42501 + Inactive Owner Access)");
+
+                // Kontrollü silme (cleanup)
+                listingRepo.DeleteListingAsync(testActorUserId, committedListingId).GetAwaiter().GetResult();
+                int deletedId = committedListingId;
+                committedListingId = 0;
+
+                ListingDetailModel afterDelete = listingRepo.GetOwnerListingDetailByIdAsync(testActorUserId, deletedId).GetAwaiter().GetResult();
+                if (afterDelete != null)
+                {
+                    Console.Error.WriteLine("LISTING WRITE SMOKE TEST: FAIL -> Silinen ilan hâlâ okunabiliyor.");
+                    return 1;
+                }
+
+                Console.WriteLine("[LISTING-WRITE] Phase B Delete Cleanup : PASS (listing_id=" + deletedId + " temizlendi)");
+                Console.WriteLine("[LISTING-WRITE] Sequence Note          : Identity sequence değerleri rollback/delete ile geri sarılmaz (PostgreSQL standardı).");
+                Console.WriteLine("LISTING WRITE SMOKE TEST: PASS");
+                return 0;
+            }
+            catch (InvalidOperationException ex)
+            {
+                Console.Error.WriteLine("LISTING WRITE SMOKE TEST: FAIL -> " + ex.Message);
+                return 1;
+            }
+            catch (Exception ex)
+            {
+                DatabaseErrorInfo err = PostgresErrorTranslator.Translate(ex);
+                Console.Error.WriteLine("LISTING WRITE SMOKE TEST: FAIL -> " + err.UserMessage);
+                return 1;
+            }
+            finally
+            {
+                if (committedListingId > 0 && container != null)
+                {
+                    try
+                    {
+                        container.ListingRepository.DeleteListingAsync(testActorUserId, committedListingId).GetAwaiter().GetResult();
+                        Console.WriteLine("[LISTING-WRITE] Failsafe Cleanup       : Geçici listing_id=" + committedListingId + " temizlendi.");
+                    }
+                    catch
+                    {
+                        Console.Error.WriteLine("[LISTING-WRITE] Failsafe Cleanup WARN  : Geçici listing_id=" + committedListingId + " otomatik temizlenemedi.");
+                    }
+                }
+
+                if (container != null)
+                {
+                    container.Dispose();
+                    Console.WriteLine("[LISTING-WRITE] Resource Disposal      : Completed");
                 }
 
                 Console.Out.Flush();

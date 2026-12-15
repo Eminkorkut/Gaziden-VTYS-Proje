@@ -27,6 +27,7 @@ namespace Gaziden_VTYS_Proje
         private ListingService _listingService;
         private SessionManager _sessionManager;
         private bool _isPostgresMode;
+        private bool _isOwnerDetailAccess;
         private int _postgresListingId;
         private bool _ownsGalleryImages;
         private CancellationTokenSource _loadCts;
@@ -115,6 +116,15 @@ namespace Gaziden_VTYS_Proje
             ListingService listingService,
             SessionManager sessionManager,
             int listingId)
+            : this(listingService, sessionManager, listingId, false)
+        {
+        }
+
+        public ListingDetailForm(
+            ListingService listingService,
+            SessionManager sessionManager,
+            int listingId,
+            bool ownerAccess)
             : this()
         {
             if (listingService == null)
@@ -130,6 +140,7 @@ namespace Gaziden_VTYS_Proje
             _listingService = listingService;
             _sessionManager = sessionManager;
             _isPostgresMode = true;
+            _isOwnerDetailAccess = ownerAccess;
             _postgresListingId = listingId;
             _ownsGalleryImages = true;
             _viewerSession = sessionManager.CurrentSession;
@@ -159,7 +170,9 @@ namespace Gaziden_VTYS_Proje
             ListingDetailReadResult result = null;
             try
             {
-                result = await _listingService.GetListingDetailAsync(_postgresListingId, cts.Token);
+                result = _isOwnerDetailAccess
+                    ? await _listingService.GetMyListingDetailAsync(_postgresListingId, cts.Token)
+                    : await _listingService.GetListingDetailAsync(_postgresListingId, cts.Token);
             }
             catch (OperationCanceledException)
             {
