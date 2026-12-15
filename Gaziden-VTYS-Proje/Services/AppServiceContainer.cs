@@ -25,6 +25,7 @@ namespace Gaziden_VTYS_Proje.Services
         public ListingRepository ListingRepository { get; private set; }
         public FavoriteRepository FavoriteRepository { get; private set; }
         public ListingService ListingService { get; private set; }
+        public FavoriteService FavoriteService { get; private set; }
 
         public AppServiceContainer(DatabaseConfig databaseConfig)
         {
@@ -44,6 +45,7 @@ namespace Gaziden_VTYS_Proje.Services
             ListingRepository = new ListingRepository(ConnectionFactory);
             FavoriteRepository = new FavoriteRepository(ConnectionFactory);
             ListingService = new ListingService(ListingRepository, FavoriteRepository, SessionManager, AuthService);
+            FavoriteService = new FavoriteService(FavoriteRepository, SessionManager, AuthService);
         }
 
         /// <summary>

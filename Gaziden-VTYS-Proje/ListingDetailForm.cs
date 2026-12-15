@@ -25,12 +25,15 @@ namespace Gaziden_VTYS_Proje
         private InMemoryUserStore _userStore;
         private SessionContext _viewerSession;
         private ListingService _listingService;
+        private FavoriteService _favoriteService;
         private SessionManager _sessionManager;
         private bool _isPostgresMode;
         private bool _isOwnerDetailAccess;
         private int _postgresListingId;
         private bool _ownsGalleryImages;
+        private bool _isFavoriteMutationBusy;
         private CancellationTokenSource _loadCts;
+        private CancellationTokenSource _favoriteCts;
         private int _currentUserId;
         private int _currentImageIndex;
         private bool _isPhoneVisible;
@@ -39,6 +42,8 @@ namespace Gaziden_VTYS_Proje
         public event EventHandler<int> FavoriteStateChanged;
 
         public bool SessionInvalidated { get; private set; }
+        public bool FavoriteChangedInSession { get; private set; }
+        public bool? LatestFavoriteState { get; private set; }
 
         public int CurrentImageIndex
         {
@@ -116,12 +121,22 @@ namespace Gaziden_VTYS_Proje
             ListingService listingService,
             SessionManager sessionManager,
             int listingId)
-            : this(listingService, sessionManager, listingId, false)
+            : this(listingService, null, sessionManager, listingId, false)
         {
         }
 
         public ListingDetailForm(
             ListingService listingService,
+            SessionManager sessionManager,
+            int listingId,
+            bool ownerAccess)
+            : this(listingService, null, sessionManager, listingId, ownerAccess)
+        {
+        }
+
+        public ListingDetailForm(
+            ListingService listingService,
+            FavoriteService favoriteService,
             SessionManager sessionManager,
             int listingId,
             bool ownerAccess)
@@ -138,6 +153,7 @@ namespace Gaziden_VTYS_Proje
             }
 
             _listingService = listingService;
+            _favoriteService = favoriteService;
             _sessionManager = sessionManager;
             _isPostgresMode = true;
             _isOwnerDetailAccess = ownerAccess;
@@ -246,6 +262,17 @@ namespace Gaziden_VTYS_Proje
                 {
                 }
             }
+
+            if (_favoriteCts != null)
+            {
+                try
+                {
+                    _favoriteCts.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -256,6 +283,12 @@ namespace Gaziden_VTYS_Proje
             {
                 _loadCts.Dispose();
                 _loadCts = null;
+            }
+
+            if (_favoriteCts != null)
+            {
+                _favoriteCts.Dispose();
+                _favoriteCts = null;
             }
 
             DisposeOwnedGalleryImages();
@@ -891,7 +924,7 @@ namespace Gaziden_VTYS_Proje
             UpdatePhoneDisplay();
         }
 
-        private void BtnFavorite_Click(object sender, EventArgs e)
+        private async void BtnFavorite_Click(object sender, EventArgs e)
         {
             if (_detail == null || _detail.Preview == null)
             {
@@ -900,12 +933,7 @@ namespace Gaziden_VTYS_Proje
 
             if (_isPostgresMode)
             {
-                MessageBox.Show(
-                    this,
-                    "Favori ekleme ve kaldırma işlemleri Faz 6.4.5 kapsamında etkinleştirilecektir.",
-                    "Gaziden",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Information);
+                await TogglePostgresFavoriteAsync();
                 return;
             }
 
@@ -925,6 +953,90 @@ namespace Gaziden_VTYS_Proje
             if (handler != null)
             {
                 handler(this, _detail.Preview.Id);
+            }
+        }
+
+        private async Task TogglePostgresFavoriteAsync()
+        {
+            if (!_isPostgresMode || _favoriteService == null || _detail == null || _detail.Preview == null || _isFavoriteMutationBusy)
+            {
+                return;
+            }
+
+            int listingId = _detail.Preview.Id;
+            bool desiredFavoriteState = !_detail.Preview.IsFavorite;
+            SessionContext activeSession = _sessionManager != null ? _sessionManager.CurrentSession : null;
+
+            _isFavoriteMutationBusy = true;
+            btnFavorite.Enabled = false;
+
+            if (_favoriteCts == null || _favoriteCts.IsCancellationRequested)
+            {
+                _favoriteCts = new CancellationTokenSource();
+            }
+
+            FavoriteMutationResult result = null;
+            try
+            {
+                result = await _favoriteService.SetFavoriteAsync(listingId, desiredFavoriteState, _favoriteCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            finally
+            {
+                _isFavoriteMutationBusy = false;
+                if (!IsDisposed)
+                {
+                    btnFavorite.Enabled = true;
+                }
+            }
+
+            if (IsDisposed || !IsHandleCreated ||
+                _sessionManager == null || !_sessionManager.IsSessionActive(activeSession))
+            {
+                return;
+            }
+
+            if (result == null || result.SessionInvalidated)
+            {
+                SessionInvalidated = true;
+                MessageBox.Show(
+                    this,
+                    result != null && !string.IsNullOrWhiteSpace(result.ErrorMessage)
+                        ? result.ErrorMessage
+                        : "Oturumunuz geçersiz hale geldi. Lütfen tekrar giriş yapın.",
+                    "Gaziden — Oturum",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                Close();
+                return;
+            }
+
+            _detail.Preview.IsFavorite = result.IsFavorite;
+            UpdateFavoriteButtonState();
+
+            if (!result.IsSuccess)
+            {
+                MessageBox.Show(
+                    this,
+                    string.IsNullOrWhiteSpace(result.ErrorMessage)
+                        ? "Favori durumu güncellenemedi."
+                        : result.ErrorMessage,
+                    "Gaziden",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+
+            FavoriteChangedInSession = true;
+            LatestFavoriteState = result.IsFavorite;
+
+            EventHandler<int> handler = FavoriteStateChanged;
+            if (handler != null)
+            {
+                handler(this, listingId);
             }
         }
 

@@ -15,6 +15,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
         private bool _isHovered;
         private bool _isPreviewOnly;
         private bool _showStatusBadge;
+        private bool _isFavoriteBusy;
 
         public event EventHandler<int> ListingClicked;
         public event EventHandler<int> FavoriteToggled;
@@ -109,6 +110,25 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             btnFavorite.Invalidate();
         }
 
+        public void SetFavoriteState(bool isFavorite)
+        {
+            if (_listing != null)
+            {
+                _listing.IsFavorite = isFavorite;
+            }
+
+            btnFavorite.Invalidate();
+        }
+
+        public void SetFavoriteBusy(bool isBusy)
+        {
+            _isFavoriteBusy = isBusy;
+            if (!_isPreviewOnly)
+            {
+                btnFavorite.Enabled = !isBusy;
+            }
+        }
+
         private void WireInteractiveControls(Control parent)
         {
             foreach (Control child in parent.Controls)
@@ -168,7 +188,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private void BtnFavorite_Click(object sender, EventArgs e)
         {
-            if (_isPreviewOnly || _listing == null)
+            if (_isPreviewOnly || _isFavoriteBusy || _listing == null)
             {
                 return;
             }
@@ -207,24 +227,31 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 BrandVisualHelper.DrawVehicleThumbnail(e.Graphics, picVehicle.ClientSize, brand, model, seed);
             }
 
-            if (_showStatusBadge && _listing != null && _listing.Status != ListingStatus.Active)
+            if (_showStatusBadge && _listing != null)
             {
-                string badgeText = _listing.Status == ListingStatus.Inactive ? "Yayında Değil" : "Satıldı";
-                Color bgColor = _listing.Status == ListingStatus.Sold ? AppTheme.Dark : Color.FromArgb(220, 75, 85, 99);
-                Color fgColor = _listing.Status == ListingStatus.Sold ? AppTheme.Primary : AppTheme.Surface;
+                FavoriteDisplayCategory displayCategory = FavoriteDisplayClassifier.Classify(
+                    _listing.Status,
+                    _listing.IsPubliclyVisible && !_listing.IsRestricted);
 
-                using (Font badgeFont = new Font(AppTheme.FontFamilySemibold, 8F, FontStyle.Bold))
-                using (SolidBrush bgBrush = new SolidBrush(bgColor))
-                using (SolidBrush fgBrush = new SolidBrush(fgColor))
+                if (displayCategory != FavoriteDisplayCategory.Active)
                 {
-                    SizeF size = e.Graphics.MeasureString(badgeText, badgeFont);
-                    RectangleF pill = new RectangleF(
-                        picVehicle.Width - size.Width - 20f,
-                        8f,
-                        size.Width + 12f,
-                        size.Height + 4f);
-                    e.Graphics.FillRectangle(bgBrush, pill);
-                    e.Graphics.DrawString(badgeText, badgeFont, fgBrush, new PointF(pill.X + 6f, pill.Y + 2f));
+                    string badgeText = FavoriteDisplayClassifier.ToBadgeText(displayCategory);
+                    Color bgColor = displayCategory == FavoriteDisplayCategory.Sold ? AppTheme.Dark : Color.FromArgb(220, 75, 85, 99);
+                    Color fgColor = displayCategory == FavoriteDisplayCategory.Sold ? AppTheme.Primary : AppTheme.Surface;
+
+                    using (Font badgeFont = new Font(AppTheme.FontFamilySemibold, 8F, FontStyle.Bold))
+                    using (SolidBrush bgBrush = new SolidBrush(bgColor))
+                    using (SolidBrush fgBrush = new SolidBrush(fgColor))
+                    {
+                        SizeF size = e.Graphics.MeasureString(badgeText, badgeFont);
+                        RectangleF pill = new RectangleF(
+                            picVehicle.Width - size.Width - 20f,
+                            8f,
+                            size.Width + 12f,
+                            size.Height + 4f);
+                        e.Graphics.FillRectangle(bgBrush, pill);
+                        e.Graphics.DrawString(badgeText, badgeFont, fgBrush, new PointF(pill.X + 6f, pill.Y + 2f));
+                    }
                 }
             }
         }

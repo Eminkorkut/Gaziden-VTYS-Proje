@@ -142,6 +142,7 @@
     <Compile Include="Models\ListingModerationStatus.cs" />
     <Compile Include="Models\ListingEditorMode.cs" />
     <Compile Include="Models\FavoriteListingModel.cs" />
+    <Compile Include="Models\FavoriteOperationModels.cs" />
     <Compile Include="Models\UserPreviewModel.cs" />
     <Compile Include="Models\UserStatus.cs" />
     <Compile Include="Models\SessionContext.cs" />
@@ -166,6 +167,7 @@
     <Compile Include="Services\AuthService.cs" />
     <Compile Include="Services\CatalogService.cs" />
     <Compile Include="Services\ListingService.cs" />
+    <Compile Include="Services\FavoriteService.cs" />
     <Compile Include="Services\AppServiceContainer.cs" />
     <Compile Include="Services\Reports\IReportService.cs" />
     <Compile Include="Services\Reports\InMemoryReportService.cs" />

@@ -184,3 +184,62 @@ Aşağıdaki senaryolar kullanıcı tarafından canlı WinForms uygulamasında d
 - `Favorilerim` yazma/listeleme entegrasyonu: **Faz 6.4.5** kapsamında gerçekleştirilecektir.
 - `Profilim` ve parola değiştirme ekranı entegrasyonu: **Faz 6.4.6** kapsamında gerçekleştirilecektir.
 - Kapsamlı regresyon testleri ve pasif katalog senaryosu testleri (ek olarak uzun süreli bellek/GDI+ ve aktif oturum rol değişikliği): **Faz 6.4.7** kontrollü test kapsamına bırakılmıştır.
+
+---
+
+## Faz 6.4.5 — PostgreSQL Favori Yönetimi Entegrasyonu
+
+### 1. Repository ve Service Sözleşmeleri
+- **Yeni model dosyası:** `Models/FavoriteOperationModels.cs` (`FavoriteDisplayCategory`, `FavoriteAddOutcome`, `FavoriteRemoveOutcome`, `FavoriteDisplayClassifier`, `FavoriteListingItemModel`, `MyFavoritesReadResult`, `FavoriteMutationResult`, `FavoriteWriteDbResult`).
+- **Genişletilen repository (`Data/Postgres/FavoriteRepository.cs`):**
+  - Mevcut salt okunur metotlar korundu: `GetFavoriteListingIdsAsync`, `IsFavoriteAsync`.
+  - Yeni metotlar: `GetUserFavoriteListingsAsync` (yalnızca özet kart sütunları; açıklama/telefon/moderasyon notu/BYTEA yok), `GetFavoriteCoverImagesByListingIdsAsync` (`favorites` + `vw_visible_listings` erişim kontrollü toplu kapak okuma), `AddFavoriteAsync` (`INSERT ... SELECT FROM users JOIN vw_visible_listings ON CONFLICT DO NOTHING RETURNING`), `RemoveFavoriteAsync` (`DELETE ... WHERE user_id = @user_id AND listing_id = @listing_id RETURNING`).
+- **Yeni servis (`Services/FavoriteService.cs`):**
+  - `GetMyFavoritesAsync`, `AddFavoriteAsync`, `RemoveFavoriteAsync`, `SetFavoriteAsync` (açık ekleme/kaldırma niyetiyle idempotent), `ToggleFavoriteAsync`.
+  - Kullanıcı kimliği yalnızca doğrulanmış `SessionContext.UserId` üzerinden alınır; her korumalı işlemde `User` rolü ve canlı `ValidateCurrentSessionAsync()` denetlenir.
+  - Belirsiz commit durumunda körlemesine tekrar toggle yapılmaz; PostgreSQL'den güncel durum yeniden okunur.
+  - `AppServiceContainer.FavoriteService` olarak merkezi kapsayıcıya bağlandı.
+
+### 2. Favori Görünürlük Politikası, Mükerrer Kayıt Koruması ve Kullanıcı İzolasyonu
+- **Görünürlük sınıflandırması (`FavoriteDisplayClassifier`):**
+  - Görünür ilan (`Active + Unrestricted + aktif satıcı`): `Aktif` (`CanOpenDetail = true`, kapak fotoğrafı görünür).
+  - Satılmış ilan (`Sold`): `Satıldı` (`CanOpenDetail = false`, detay açma engelli, kapak görseli çekilmez).
+  - `Inactive`, `Restricted` veya pasif satıcı nedeniyle görünmeyen ilan: `Yayında Değil` (`CanOpenDetail = false`, detay açma engelli, kapak görseli çekilmez).
+  - Silinmiş ilan: Mevcut `fk_favorites_listing ON DELETE CASCADE` ile otomatik temizlenir.
+- **Mükerrer kayıt koruması:** `AddFavoriteAsync` tek transaction içinde `INSERT ... ON CONFLICT (user_id, listing_id) DO NOTHING RETURNING` çalıştırır; yeni ekleme (`Added`), zaten mevcut olma (`AlreadyExists`) ve görünmez ilan/pasif kullanıcı (`ListingNotVisible`) durumlarını kesin olarak ayırır.
+- **Kullanıcı izolasyonu:** Tüm okuma ve silme sorguları `user_id = @user_id` ile sınırlıdır; başka kullanıcının favorileri okunamaz veya silinemez.
+
+### 3. UI Entegrasyonu
+- **`FavoritesControl`:** PostgreSQL modunda `FavoriteService` ile bağlandı. İstatistik kartları (`Toplam`, `Aktif`, `Yayında Değil + Satıldı`) ve durum sekmeleri (`Tümü`, `Aktif`, `Yayında Değil`, `Satıldı`) ortak `FavoriteDisplayCategory` kuralıyla hizalanarak Faz 6.4.1'deki sayım/sekme tutarsızlığı giderildi. Görünür olmayan favorilerde detay açma engellendi; favoriden çıkarma etkinleştirildi.
+- **`HomeControl` & `ListingCardControl`:** Kalp butonları PostgreSQL modunda etkinleştirildi; aynı ilana yönelik eşzamanlı çift tıklama `_inFlightFavoriteIds` ve `SetFavoriteBusy` ile sınırlandırıldı. Başarısız işlemde kalp ikonu PostgreSQL'in döndürdüğü otoriter duruma geri çekilir.
+- **`ListingDetailForm` & `MainForm`:** `ListingDetailForm` üzerinde PostgreSQL favori ekleme/kaldırma etkinleştirildi (Mock ve Admin overload'ları korundu). `MainForm` üzerinde `Favorilerim` sekmesi etkinleştirildi; detay ekranı veya favoriler ekranı üzerinden yapılan değişiklikler ana sayfa kartlarıyla senkronize edildi. `Profilim` sekmesi Faz 6.4.6 için korundu.
+
+### 4. Kontrollü Native Favori Smoke Testi (Fixture ve Cleanup)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File database\setup\test_favorite_smoke.ps1 -Configuration Release -AllowWrite
+```
+
+- Varsayılan olarak `-AllowWrite` olmadan çalışmaz.
+- Mevcut seed favorilerine dokunmaz; iki aktif standart kullanıcı (`userA`, `userB`) ve tek bir geçici ilan fixture'ı üzerinde 10 senaryoyu (ekleme, mükerrer koruma, tekil/toplu okuma, kullanıcı izolasyonu, kaldırma, tekrarlanan kaldırma, görünmez ilana ekleme engeli, pasifleştirilen ilanda favori koruması ve kapak gizliliği, görünmez favori kaldırma, `ON DELETE CASCADE`) doğrular ve `finally` bloğunda garantili temizlik yapar.
+
+### 5. Doğrulama Sonuçları (Faz 6.4.5)
+
+#### A. Doğrulanmış Native ve Otomatik Test Sonuçları
+- **`test_favorite_smoke.ps1 -Configuration Release -AllowWrite`:** **PASS** (`Process Exit Code: 0`)
+  - Canlı PostgreSQL favori senaryoları: **10/10 PASS** (ekleme, mükerrer koruma, tekil/toplu okuma, kullanıcı izolasyonu, kaldırma, tekrarlanan kaldırma, görünmez ilana ekleme engeli, pasifleştirilen ilanda favori koruması ve kapak gizliliği, görünmez favori kaldırma, `ON DELETE CASCADE`)
+  - Geçici ilan `listing_id = 1074` ve ilişkili favorilerin temizliği: **PASS**
+  - `Resource Disposal`: **Completed**
+- **Hedefli çevrimdışı testler:** **8/8 PASS**
+- **Debug ve Release MSBuild:** `0` hata, `0` uyarı
+
+#### B. Kullanıcı Tarafından Onaylanan Manuel WinForms Testleri
+Aşağıdaki senaryolar kullanıcı tarafından canlı WinForms uygulamasında doğrulanmış ve onaylanmıştır:
+- Gerçek kullanıcı girişi ve ana sayfadan ilanı favoriye ekleme.
+- `Favorilerim` ekranında favorilerin görüntülenmesi ve istatistik/sekme sayaç tutarlılığı.
+- İlan detay ekranından favoriden kaldırma.
+- Ana sayfada ilgili ilanın kalp durumunun senkronize olarak güncellenmesi.
+
+#### C. Sonraki Fazlara Bırakılan Kapsam ve Kontrollü Testler
+- `Profilim` ve parola değiştirme ekranı entegrasyonu: **Faz 6.4.6** kapsamında gerçekleştirilecektir.
+- Kapsamlı regresyon testleri ve eşzamanlı görünürlük değişikliği testleri (pasif katalog, uzun süreli bellek/GDI+ ve aktif oturum rol değişikliği ile birlikte): **Faz 6.4.7** kontrollü test kapsamına bırakılmıştır.

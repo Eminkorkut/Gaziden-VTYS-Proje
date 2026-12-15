@@ -257,6 +257,16 @@ namespace Gaziden_VTYS_Proje
                 _homeControl.CancelPendingOperations();
             }
 
+            if (_favoritesControl != null && !_favoritesControl.IsDisposed)
+            {
+                _favoritesControl.CancelPendingOperations();
+            }
+
+            if (_myListingsControl != null && !_myListingsControl.IsDisposed)
+            {
+                _myListingsControl.CancelPendingOperations();
+            }
+
             if (_serviceContainer != null && _serviceContainer.AuthService != null)
             {
                 _serviceContainer.AuthService.Logout();
@@ -354,6 +364,7 @@ namespace Gaziden_VTYS_Proje
                     _homeControl.SetPostgresServices(
                         _serviceContainer.ListingService,
                         _serviceContainer.CatalogService,
+                        _serviceContainer.FavoriteService,
                         _serviceContainer.SessionManager);
                     _homeControl.SessionInvalidated += HomeControl_SessionInvalidated;
                 }
@@ -392,33 +403,66 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToFavorites()
         {
-            if (_isPostgresMode)
-            {
-                ShowPlannedFeatureInfo("Favorilerim (Faz 6.4.5)");
-                return;
-            }
-
             if (_activeControl != _favoritesControl && !CanLeaveActiveControl())
             {
                 return;
             }
 
+            bool createdNow = false;
             if (_favoritesControl == null || _favoritesControl.IsDisposed)
             {
                 _favoritesControl = new FavoritesControl();
                 _favoritesControl.Dock = DockStyle.Fill;
-                _favoritesControl.SetStores(_listingStore, _favoriteStore);
-                _favoritesControl.SetUserStore(_userStore);
+                if (_isPostgresMode)
+                {
+                    _favoritesControl.SetPostgresServices(
+                        _serviceContainer.FavoriteService,
+                        _serviceContainer.SessionManager);
+                    _favoritesControl.SessionInvalidated += FavoritesControl_SessionInvalidated;
+                    _favoritesControl.FavoriteRemoved += FavoritesControl_FavoriteRemoved;
+                }
+                else
+                {
+                    _favoritesControl.SetStores(_listingStore, _favoriteStore);
+                    _favoritesControl.SetUserStore(_userStore);
+                }
                 _favoritesControl.ExploreListingsRequested += FavoritesControl_ExploreListingsRequested;
                 _favoritesControl.ListingSelected += FavoritesControl_ListingSelected;
+                createdNow = true;
             }
-            else
+            else if (!_isPostgresMode)
             {
                 _favoritesControl.RefreshData();
             }
 
             ShowContentControl(_favoritesControl);
             SetActiveNavigationButton(btnFavorites);
+
+            if (_isPostgresMode && !createdNow)
+            {
+                TriggerFavoritesRefreshAsync();
+            }
+        }
+
+        private async void TriggerFavoritesRefreshAsync()
+        {
+            if (_favoritesControl != null && !_favoritesControl.IsDisposed)
+            {
+                await _favoritesControl.RefreshPostgresAsync();
+            }
+        }
+
+        private void FavoritesControl_SessionInvalidated(object sender, EventArgs e)
+        {
+            HandleSessionInvalidated();
+        }
+
+        private void FavoritesControl_FavoriteRemoved(object sender, int listingId)
+        {
+            if (_homeControl != null && !_homeControl.IsDisposed)
+            {
+                _homeControl.UpdateListingFavoriteState(listingId, false);
+            }
         }
 
         public void NavigateToMyListings()
@@ -607,8 +651,11 @@ namespace Gaziden_VTYS_Proje
 
             if (_favoritesControl != null)
             {
+                _favoritesControl.CancelPendingOperations();
                 _favoritesControl.ExploreListingsRequested -= FavoritesControl_ExploreListingsRequested;
                 _favoritesControl.ListingSelected -= FavoritesControl_ListingSelected;
+                _favoritesControl.SessionInvalidated -= FavoritesControl_SessionInvalidated;
+                _favoritesControl.FavoriteRemoved -= FavoritesControl_FavoriteRemoved;
                 if (!_favoritesControl.IsDisposed)
                 {
                     _favoritesControl.Dispose();
@@ -865,16 +912,21 @@ namespace Gaziden_VTYS_Proje
             {
                 _isDetailOpen = true;
                 bool detailInvalidatedSession = false;
+                bool favoriteChanged = false;
+                bool? latestFavoriteState = null;
                 try
                 {
                     using (ListingDetailForm detailForm = new ListingDetailForm(
                         _serviceContainer.ListingService,
+                        _serviceContainer.FavoriteService,
                         _serviceContainer.SessionManager,
                         listingId,
                         ownerAccess))
                     {
                         detailForm.ShowDialog(this);
                         detailInvalidatedSession = detailForm.SessionInvalidated;
+                        favoriteChanged = detailForm.FavoriteChangedInSession;
+                        latestFavoriteState = detailForm.LatestFavoriteState;
                     }
                 }
                 finally
@@ -885,6 +937,20 @@ namespace Gaziden_VTYS_Proje
                 if (detailInvalidatedSession)
                 {
                     HandleSessionInvalidated();
+                    return;
+                }
+
+                if (favoriteChanged && latestFavoriteState.HasValue)
+                {
+                    if (_homeControl != null && !_homeControl.IsDisposed)
+                    {
+                        _homeControl.UpdateListingFavoriteState(listingId, latestFavoriteState.Value);
+                    }
+
+                    if (_favoritesControl != null && !_favoritesControl.IsDisposed && _activeControl == _favoritesControl)
+                    {
+                        TriggerFavoritesRefreshAsync();
+                    }
                 }
                 return;
             }
@@ -1088,6 +1154,16 @@ namespace Gaziden_VTYS_Proje
                 _homeControl.CancelPendingOperations();
             }
 
+            if (_favoritesControl != null && !_favoritesControl.IsDisposed)
+            {
+                _favoritesControl.CancelPendingOperations();
+            }
+
+            if (_myListingsControl != null && !_myListingsControl.IsDisposed)
+            {
+                _myListingsControl.CancelPendingOperations();
+            }
+
             ClosedByLogout = true;
             _bypassCloseGuard = true;
 
@@ -1104,6 +1180,16 @@ namespace Gaziden_VTYS_Proje
             if (_homeControl != null && !_homeControl.IsDisposed)
             {
                 _homeControl.CancelPendingOperations();
+            }
+
+            if (_favoritesControl != null && !_favoritesControl.IsDisposed)
+            {
+                _favoritesControl.CancelPendingOperations();
+            }
+
+            if (_myListingsControl != null && !_myListingsControl.IsDisposed)
+            {
+                _myListingsControl.CancelPendingOperations();
             }
 
             if (_bypassCloseGuard)

@@ -4,9 +4,13 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
+using Gaziden_VTYS_Proje.Security;
+using Gaziden_VTYS_Proje.Services;
 using Gaziden_VTYS_Proje.UI.Theme;
 
 namespace Gaziden_VTYS_Proje.UI.Controls
@@ -17,18 +21,32 @@ namespace Gaziden_VTYS_Proje.UI.Controls
         {
             public ListingPreviewModel Listing;
             public DateTime AddedAt;
+            public FavoriteDisplayCategory DisplayCategory;
+            public bool CanOpenDetail;
         }
 
         private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
 
+        private readonly List<FavoriteViewItem> _postgresFavorites = new List<FavoriteViewItem>();
+        private readonly List<Image> _ownedCardImages = new List<Image>();
+        private readonly HashSet<int> _inFlightFavoriteIds = new HashSet<int>();
+
         private InMemoryListingStore _listingStore;
         private InMemoryFavoriteStore _favoriteStore;
         private InMemoryUserStore _userStore;
+        private FavoriteService _favoriteService;
+        private SessionManager _sessionManager;
+        private bool _isPostgresMode;
+        private long _requestSequence;
+        private CancellationTokenSource _loadCts;
+        private CancellationTokenSource _mutationCts;
         private ListingStatus? _selectedStatusFilter;
         private bool _isInitializing;
 
         public event EventHandler ExploreListingsRequested;
         public event EventHandler<int> ListingSelected;
+        public event EventHandler<int> FavoriteRemoved;
+        public event EventHandler SessionInvalidated;
 
         public FavoritesControl()
         {
@@ -41,6 +59,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
             PopulateSortOptions();
             UpdateStatusTabVisuals();
+            Disposed += FavoritesControl_Disposed;
         }
 
         private void ApplyTheme()
@@ -88,7 +107,16 @@ namespace Gaziden_VTYS_Proje.UI.Controls
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
-            if (!IsInDesignMode() && _listingStore != null && _favoriteStore != null)
+            if (IsInDesignMode())
+            {
+                return;
+            }
+
+            if (_isPostgresMode)
+            {
+                TriggerPostgresRefresh();
+            }
+            else if (_listingStore != null && _favoriteStore != null)
             {
                 RefreshData();
             }
@@ -99,10 +127,136 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             return LicenseManager.UsageMode == LicenseUsageMode.Designtime || DesignMode;
         }
 
+        public void SetPostgresServices(FavoriteService favoriteService, SessionManager sessionManager)
+        {
+            if (favoriteService == null)
+            {
+                throw new ArgumentNullException("favoriteService");
+            }
+
+            if (sessionManager == null)
+            {
+                throw new ArgumentNullException("sessionManager");
+            }
+
+            _favoriteService = favoriteService;
+            _sessionManager = sessionManager;
+            _isPostgresMode = true;
+            _listingStore = null;
+            _favoriteStore = null;
+            _userStore = null;
+        }
+
+        public void CancelPendingOperations()
+        {
+            CancelTokenSourceSafely(_loadCts);
+            CancelTokenSourceSafely(_mutationCts);
+        }
+
+        public async Task RefreshPostgresAsync()
+        {
+            if (!_isPostgresMode || IsDisposed)
+            {
+                return;
+            }
+
+            long mySeq = ++_requestSequence;
+            CancellationTokenSource cts = ReplaceCancellationSource(ref _loadCts);
+            SessionContext activeSession = _sessionManager != null ? _sessionManager.CurrentSession : null;
+
+            lblResultCount.Text = "Favoriler yükleniyor...";
+            MyFavoritesReadResult result = null;
+
+            try
+            {
+                result = await _favoriteService.GetMyFavoritesAsync(cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (IsDisposed || !IsHandleCreated || mySeq != _requestSequence ||
+                _sessionManager == null || !_sessionManager.IsSessionActive(activeSession))
+            {
+                if (result != null)
+                {
+                    result.DisposeOwnedImages();
+                }
+                return;
+            }
+
+            if (result == null || result.SessionInvalidated)
+            {
+                if (result != null)
+                {
+                    result.DisposeOwnedImages();
+                }
+
+                RaiseSessionInvalidated();
+                return;
+            }
+
+            if (!result.IsSuccess)
+            {
+                result.DisposeOwnedImages();
+                lblResultCount.Text = "Favoriler yüklenemedi";
+                MessageBox.Show(
+                    this,
+                    string.IsNullOrWhiteSpace(result.ErrorMessage)
+                        ? "Favorileriniz yüklenirken bir hata oluştu."
+                        : result.ErrorMessage,
+                    "Gaziden",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+
+            ClearFavoriteCards();
+            DisposeOwnedCardImages();
+            _postgresFavorites.Clear();
+
+            for (int i = 0; i < result.Items.Count; i++)
+            {
+                FavoriteListingItemModel item = result.Items[i];
+                if (item == null || item.Listing == null)
+                {
+                    continue;
+                }
+
+                if (item.Listing.CoverImage != null)
+                {
+                    _ownedCardImages.Add(item.Listing.CoverImage);
+                }
+
+                _postgresFavorites.Add(new FavoriteViewItem
+                {
+                    Listing = item.Listing,
+                    AddedAt = item.AddedAt,
+                    DisplayCategory = item.DisplayCategory,
+                    CanOpenDetail = item.CanOpenDetail
+                });
+            }
+
+            UpdateCountersAndTabs(
+                result.TotalCount,
+                result.ActiveCount,
+                result.UnavailableCount,
+                result.SoldCount);
+
+            ApplyFiltersAndRender(_postgresFavorites);
+        }
+
+        private async void TriggerPostgresRefresh()
+        {
+            await RefreshPostgresAsync();
+        }
+
         public void SetStores(InMemoryListingStore listingStore, InMemoryFavoriteStore favoriteStore)
         {
             _listingStore = listingStore;
             _favoriteStore = favoriteStore;
+            _isPostgresMode = false;
             if (!IsInDesignMode() && _listingStore != null && _favoriteStore != null)
             {
                 RefreshData();
@@ -112,20 +266,10 @@ namespace Gaziden_VTYS_Proje.UI.Controls
         public void SetUserStore(InMemoryUserStore userStore)
         {
             _userStore = userStore;
-            if (!IsInDesignMode() && _listingStore != null && _favoriteStore != null)
+            if (!IsInDesignMode() && !_isPostgresMode && _listingStore != null && _favoriteStore != null)
             {
                 RefreshData();
             }
-        }
-
-        private bool IsSellerActive(ListingPreviewModel listing)
-        {
-            if (listing == null || _userStore == null)
-            {
-                return true;
-            }
-
-            return _userStore.IsUserActive(listing.OwnerId);
         }
 
         private void PopulateSortOptions()
@@ -150,6 +294,12 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         public void RefreshData()
         {
+            if (_isPostgresMode)
+            {
+                ApplyFiltersAndRender(_postgresFavorites);
+                return;
+            }
+
             if (_listingStore == null || _favoriteStore == null)
             {
                 return;
@@ -163,30 +313,41 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 ListingPreviewModel listing = _listingStore.GetById(fav.ListingId);
                 if (listing != null)
                 {
+                    bool isVisible = _listingStore.IsListingVisible(listing, _userStore);
+                    listing.IsPubliclyVisible = isVisible;
+                    FavoriteDisplayCategory category = FavoriteDisplayClassifier.Classify(listing.Status, isVisible);
+
                     items.Add(new FavoriteViewItem
                     {
                         Listing = listing,
-                        AddedAt = fav.AddedAt
+                        AddedAt = fav.AddedAt,
+                        DisplayCategory = category,
+                        CanOpenDetail = category == FavoriteDisplayCategory.Active
                     });
                 }
             }
 
             int totalCount = items.Count;
-            int activeCount = items.Count(x => _listingStore.IsListingVisible(x.Listing, _userStore));
-            int soldCount = items.Count(x => x.Listing.Status == ListingStatus.Sold);
-            int inactiveCount = totalCount - activeCount - soldCount;
-            int unavailableCount = inactiveCount + soldCount;
+            int activeCount = items.Count(x => x.DisplayCategory == FavoriteDisplayCategory.Active);
+            int soldCount = items.Count(x => x.DisplayCategory == FavoriteDisplayCategory.Sold);
+            int unavailableCount = items.Count(x => x.DisplayCategory == FavoriteDisplayCategory.Unavailable);
+
+            UpdateCountersAndTabs(totalCount, activeCount, unavailableCount, soldCount);
+            ApplyFiltersAndRender(items);
+        }
+
+        private void UpdateCountersAndTabs(int totalCount, int activeCount, int unavailableCount, int soldCount)
+        {
+            int nonActiveCount = unavailableCount + soldCount;
 
             lblTotalFavorites.Text = totalCount.ToString(TrCulture);
             lblActiveFavorites.Text = activeCount.ToString(TrCulture);
-            lblUnavailableFavorites.Text = unavailableCount.ToString(TrCulture);
+            lblUnavailableFavorites.Text = nonActiveCount.ToString(TrCulture);
 
             btnAll.Text = string.Format(TrCulture, "Tümü ({0})", totalCount);
             btnActive.Text = string.Format(TrCulture, "Aktif ({0})", activeCount);
-            btnInactive.Text = string.Format(TrCulture, "Pasif ({0})", inactiveCount);
+            btnInactive.Text = string.Format(TrCulture, "Yayında Değil ({0})", unavailableCount);
             btnSold.Text = string.Format(TrCulture, "Satıldı ({0})", soldCount);
-
-            ApplyFiltersAndRender(items);
         }
 
         private void ApplyFiltersAndRender(List<FavoriteViewItem> allFavorites)
@@ -196,7 +357,18 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             if (_selectedStatusFilter.HasValue)
             {
                 ListingStatus status = _selectedStatusFilter.Value;
-                query = query.Where(x => x.Listing.Status == status);
+                if (status == ListingStatus.Active)
+                {
+                    query = query.Where(x => x.DisplayCategory == FavoriteDisplayCategory.Active);
+                }
+                else if (status == ListingStatus.Sold)
+                {
+                    query = query.Where(x => x.DisplayCategory == FavoriteDisplayCategory.Sold);
+                }
+                else
+                {
+                    query = query.Where(x => x.DisplayCategory == FavoriteDisplayCategory.Unavailable);
+                }
             }
 
             string searchTerm = (txtSearch.Text ?? string.Empty).Trim();
@@ -260,6 +432,10 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                     card.AutoToggleModelOnFavoriteClick = false;
                     card.ShowStatusBadge = true;
                     card.BindListing(item.Listing);
+                    if (_inFlightFavoriteIds.Contains(item.Listing.Id))
+                    {
+                        card.SetFavoriteBusy(true);
+                    }
                     card.ListingClicked += Card_ListingClicked;
                     card.FavoriteToggled += Card_FavoriteToggled;
                     flpFavorites.Controls.Add(card);
@@ -292,6 +468,37 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
                 ctrl.Dispose();
             }
+        }
+
+        private void DisposeOwnedCardImages()
+        {
+            for (int i = 0; i < _ownedCardImages.Count; i++)
+            {
+                if (_ownedCardImages[i] != null)
+                {
+                    _ownedCardImages[i].Dispose();
+                }
+            }
+
+            _ownedCardImages.Clear();
+        }
+
+        private void FavoritesControl_Disposed(object sender, EventArgs e)
+        {
+            CancelPendingOperations();
+            if (_loadCts != null)
+            {
+                _loadCts.Dispose();
+                _loadCts = null;
+            }
+
+            if (_mutationCts != null)
+            {
+                _mutationCts.Dispose();
+                _mutationCts = null;
+            }
+
+            DisposeOwnedCardImages();
         }
 
         private void ShowEmptyState(int totalFavoritesCount, string searchTerm)
@@ -430,6 +637,21 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private void Card_ListingClicked(object sender, int listingId)
         {
+            if (_isPostgresMode)
+            {
+                FavoriteViewItem item = _postgresFavorites.FirstOrDefault(x => x.Listing != null && x.Listing.Id == listingId);
+                if (item == null || !item.CanOpenDetail)
+                {
+                    MessageBox.Show(
+                        this,
+                        "Bu ilan şu anda yayında olmadığı için detayları görüntülenemiyor. Dilerseniz favorilerinizden kaldırabilirsiniz.",
+                        "Gaziden",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                    return;
+                }
+            }
+
             EventHandler<int> handler = ListingSelected;
             if (handler != null)
             {
@@ -437,11 +659,130 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             }
         }
 
-        private void Card_FavoriteToggled(object sender, int listingId)
+        private async void Card_FavoriteToggled(object sender, int listingId)
         {
+            if (_isPostgresMode)
+            {
+                await RemovePostgresFavoriteAsync(sender as ListingCardControl, listingId);
+                return;
+            }
+
             if (_favoriteStore != null && _listingStore != null)
             {
                 _favoriteStore.RemoveFavorite(_listingStore.CurrentUserId, listingId);
+            }
+        }
+
+        private async Task RemovePostgresFavoriteAsync(ListingCardControl card, int listingId)
+        {
+            if (!_isPostgresMode || _favoriteService == null || listingId <= 0 || _inFlightFavoriteIds.Contains(listingId))
+            {
+                return;
+            }
+
+            SessionContext activeSession = _sessionManager != null ? _sessionManager.CurrentSession : null;
+            _inFlightFavoriteIds.Add(listingId);
+            if (card != null && !card.IsDisposed)
+            {
+                card.SetFavoriteBusy(true);
+            }
+
+            if (_mutationCts == null || _mutationCts.IsCancellationRequested)
+            {
+                _mutationCts = new CancellationTokenSource();
+            }
+
+            FavoriteMutationResult result = null;
+            try
+            {
+                result = await _favoriteService.RemoveFavoriteAsync(listingId, _mutationCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            finally
+            {
+                _inFlightFavoriteIds.Remove(listingId);
+                if (card != null && !card.IsDisposed)
+                {
+                    card.SetFavoriteBusy(false);
+                }
+            }
+
+            if (IsDisposed || !IsHandleCreated ||
+                _sessionManager == null || !_sessionManager.IsSessionActive(activeSession))
+            {
+                return;
+            }
+
+            if (result == null || result.SessionInvalidated)
+            {
+                RaiseSessionInvalidated();
+                return;
+            }
+
+            if (!result.IsSuccess)
+            {
+                MessageBox.Show(
+                    this,
+                    string.IsNullOrWhiteSpace(result.ErrorMessage)
+                        ? "İlan favorilerden kaldırılamadı."
+                        : result.ErrorMessage,
+                    "Gaziden",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+
+                if (result.IsCommitOutcomeUncertain)
+                {
+                    await RefreshPostgresAsync();
+                }
+                return;
+            }
+
+            EventHandler<int> removedHandler = FavoriteRemoved;
+            if (removedHandler != null)
+            {
+                removedHandler(this, listingId);
+            }
+
+            await RefreshPostgresAsync();
+        }
+
+        private void RaiseSessionInvalidated()
+        {
+            EventHandler handler = SessionInvalidated;
+            if (handler != null)
+            {
+                handler(this, EventArgs.Empty);
+            }
+        }
+
+        private static CancellationTokenSource ReplaceCancellationSource(ref CancellationTokenSource field)
+        {
+            CancellationTokenSource previous = field;
+            CancellationTokenSource next = new CancellationTokenSource();
+            field = next;
+            CancelTokenSourceSafely(previous);
+            return next;
+        }
+
+        private static void CancelTokenSourceSafely(CancellationTokenSource cts)
+        {
+            if (cts == null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (!cts.IsCancellationRequested)
+                {
+                    cts.Cancel();
+                }
+            }
+            catch (ObjectDisposedException)
+            {
             }
         }
 

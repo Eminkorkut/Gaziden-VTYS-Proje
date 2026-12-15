@@ -21,6 +21,7 @@ namespace Gaziden_VTYS_Proje
         private const string CatalogSmokeTestArgument = "--catalog-smoke-test";
         private const string ListingReadSmokeTestArgument = "--listing-read-smoke-test";
         private const string ListingWriteSmokeTestArgument = "--listing-write-smoke-test";
+        private const string FavoriteSmokeTestArgument = "--favorite-smoke-test";
         private const string AllowWriteArgument = "--allow-write";
         private const string ProvisionSeedPasswordArgument = "--provision-seed-password";
         private const string DiagnosticArgument = "--diagnostic";
@@ -60,6 +61,13 @@ namespace Gaziden_VTYS_Proje
                 ConfigureCliUtf8Streams();
                 bool allowWrite = HasArgument(args, AllowWriteArgument);
                 return RunListingWriteSmokeTest(allowWrite);
+            }
+
+            if (HasArgument(args, FavoriteSmokeTestArgument))
+            {
+                ConfigureCliUtf8Streams();
+                bool allowWrite = HasArgument(args, AllowWriteArgument);
+                return RunFavoriteSmokeTest(allowWrite);
             }
 
             if (HasArgument(args, ProvisionSeedPasswordArgument))
@@ -1129,6 +1137,291 @@ namespace Gaziden_VTYS_Proje
                 {
                     container.Dispose();
                     Console.WriteLine("[LISTING-WRITE] Resource Disposal      : Completed");
+                }
+
+                Console.Out.Flush();
+                Console.Error.Flush();
+            }
+        }
+
+        private static int RunFavoriteSmokeTest(bool allowWrite)
+        {
+            if (!allowWrite)
+            {
+                Console.Error.WriteLine("FAVORITE SMOKE TEST: FAIL -> Yazma testi varsayılan olarak kapalıdır. Kontrollü geçici fixture ile çalıştırmak için --allow-write argümanını verin.");
+                Console.Error.Flush();
+                return 1;
+            }
+
+            AppServiceContainer container = null;
+            int tempListingId = 0;
+            int userAId = 0;
+            int userBId = 0;
+
+            try
+            {
+                container = AppServiceContainer.CreateFromEnvironment();
+                DbSmokeTestResult baseCheck = container.ConnectionFactory.RunSmokeTestAsync().GetAwaiter().GetResult();
+                if (!string.Equals(baseCheck.DatabaseName, "gaziden_db", StringComparison.Ordinal) ||
+                    !string.Equals(baseCheck.CurrentUser, "gaziden_app", StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("FAVORITE SMOKE TEST: FAIL -> Beklenen veritabanı/rol (gaziden_db / gaziden_app) eşleşmiyor.");
+                    return 1;
+                }
+
+                Console.WriteLine("[FAVORITE-SMOKE] Database / Role        : " + baseCheck.DatabaseName + " / " + baseCheck.CurrentUser);
+
+                // İki aktif standart kullanıcıyı canlı veritabanından salt okunur bul
+                using (NpgsqlConnection conn = container.ConnectionFactory.OpenConnectionAsync().GetAwaiter().GetResult())
+                using (NpgsqlCommand userCmd = container.ConnectionFactory.CreateCommand(
+                    conn,
+                    "SELECT user_id FROM public.users WHERE role = 'User' AND status = 'Active' ORDER BY user_id ASC LIMIT 2;"))
+                using (NpgsqlDataReader reader = userCmd.ExecuteReaderAsync().GetAwaiter().GetResult())
+                {
+                    if (reader.Read()) userAId = reader.GetInt32(0);
+                    if (reader.Read()) userBId = reader.GetInt32(0);
+                }
+
+                if (userAId <= 0 || userBId <= 0 || userAId == userBId)
+                {
+                    Console.Error.WriteLine("FAVORITE SMOKE TEST: FAIL -> Test için iki farklı aktif standart kullanıcı bulunamadı.");
+                    return 1;
+                }
+
+                CatalogRepository catalogRepo = container.CatalogRepository;
+                ListingRepository listingRepo = container.ListingRepository;
+                FavoriteRepository favoriteRepo = container.FavoriteRepository;
+
+                List<VehicleCategoryModel> cats = catalogRepo.GetActiveCategoriesAsync().GetAwaiter().GetResult();
+                List<VehicleBrandModel> brands = catalogRepo.GetActiveBrandsAsync(true).GetAwaiter().GetResult();
+                List<VehicleModelEntry> models = brands.Count > 0
+                    ? catalogRepo.GetActiveModelsByBrandIdAsync(brands[0].Id).GetAwaiter().GetResult()
+                    : new List<VehicleModelEntry>();
+                List<CityModel> cities = catalogRepo.GetCitiesAsync().GetAwaiter().GetResult();
+                List<DistrictModel> districts = cities.Count > 0
+                    ? catalogRepo.GetDistrictsByCityIdAsync(cities[0].CityId).GetAwaiter().GetResult()
+                    : new List<DistrictModel>();
+
+                if (cats.Count == 0 || models.Count == 0 || districts.Count == 0)
+                {
+                    Console.Error.WriteLine("FAVORITE SMOKE TEST: FAIL -> Aktif kategori/model/ilçe bulunamadı.");
+                    return 1;
+                }
+
+                byte[] validPng = Convert.FromBase64String(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=");
+
+                CreateListingDbCommand createCmd = new CreateListingDbCommand
+                {
+                    ModelId = models[0].Id,
+                    CategoryId = cats[0].CategoryId,
+                    DistrictId = districts[0].DistrictId,
+                    TrimLevel = "Favori Smoke Test",
+                    ModelYear = (short)DateTime.Today.Year,
+                    Mileage = 15000,
+                    FuelType = "Benzin",
+                    Transmission = "Otomatik",
+                    BodyType = "Sedan",
+                    Color = "Beyaz",
+                    VehicleCondition = "İkinci El",
+                    EngineDisplacementCc = 1500,
+                    EnginePowerHp = 130,
+                    DriveType = "Önden Çekiş",
+                    HasHeavyDamageRecord = false,
+                    Title = "Gaziden Faz 6.4.5 Favori Smoke Test İlanı",
+                    Description = "Bu geçici ilan Faz 6.4.5 favori smoke testi için oluşturulmuş olup test sonunda cascade ile temizlenecektir.",
+                    Price = 980000m,
+                    IsExchangeAvailable = false,
+                    HasWarranty = true,
+                    ImageData = new[] { validPng },
+                    ImageFileNames = new[] { "fav_smoke_cover.png" },
+                    ImageMimeTypes = new[] { ListingImageValidator.MimePng },
+                    ImageDisplayOrders = new short[] { 1 }
+                };
+
+                CreateListingDbResult created = listingRepo.CreateListingAsync(userAId, createCmd).GetAwaiter().GetResult();
+                tempListingId = created.ListingId;
+                Console.WriteLine("[FAVORITE-SMOKE] Temp Fixture Created   : listing_id=" + tempListingId + " (owner=" + userAId + ", otherUser=" + userBId + ")");
+
+                // 1. Favori ekleme
+                FavoriteWriteDbResult add1 = favoriteRepo.AddFavoriteAsync(userAId, tempListingId).GetAwaiter().GetResult();
+                if (add1.AddOutcome != FavoriteAddOutcome.Added || !add1.IsFavorite || !add1.WasChanged)
+                {
+                    Console.Error.WriteLine("FAVORITE SMOKE TEST: FAIL -> Senaryo 1 (Favori ekleme) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[FAVORITE-SMOKE] 1. Add Favorite        : PASS");
+
+                // 2. Mükerrer favori eklenmesinin engellenmesi (ON CONFLICT DO NOTHING ayrımı)
+                FavoriteWriteDbResult add2 = favoriteRepo.AddFavoriteAsync(userAId, tempListingId).GetAwaiter().GetResult();
+                if (add2.AddOutcome != FavoriteAddOutcome.AlreadyExists || !add2.IsFavorite || add2.WasChanged)
+                {
+                    Console.Error.WriteLine("FAVORITE SMOKE TEST: FAIL -> Senaryo 2 (Mükerrer favori koruması) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[FAVORITE-SMOKE] 2. Duplicate Guard     : PASS (AlreadyExists, WasChanged=False)");
+
+                // 3. Tekil ve toplu favori okuma + görünür kapak erişimi
+                bool isFavSingle = favoriteRepo.IsFavoriteAsync(userAId, tempListingId).GetAwaiter().GetResult();
+                HashSet<int> favBatch = favoriteRepo.GetFavoriteListingIdsAsync(userAId, new[] { tempListingId }).GetAwaiter().GetResult();
+                List<FavoriteListingItemModel> favListA = favoriteRepo.GetUserFavoriteListingsAsync(userAId).GetAwaiter().GetResult();
+                Dictionary<int, ListingBinaryImage> visibleCovers = favoriteRepo.GetFavoriteCoverImagesByListingIdsAsync(userAId, new[] { tempListingId }).GetAwaiter().GetResult();
+                FavoriteListingItemModel tempItemA = null;
+                for (int i = 0; i < favListA.Count; i++)
+                {
+                    if (favListA[i].Listing != null && favListA[i].Listing.Id == tempListingId)
+                    {
+                        tempItemA = favListA[i];
+                        break;
+                    }
+                }
+                if (!isFavSingle || !favBatch.Contains(tempListingId) || tempItemA == null ||
+                    tempItemA.DisplayCategory != FavoriteDisplayCategory.Active || !tempItemA.CanOpenDetail ||
+                    !visibleCovers.ContainsKey(tempListingId))
+                {
+                    Console.Error.WriteLine("FAVORITE SMOKE TEST: FAIL -> Senaryo 3 (Tekil/toplu okuma ve görünür kapak) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[FAVORITE-SMOKE] 3. Single & Batch Read : PASS");
+
+                // 4. Kullanıcı bazlı favori izolasyonu
+                bool isFavOther = favoriteRepo.IsFavoriteAsync(userBId, tempListingId).GetAwaiter().GetResult();
+                HashSet<int> otherBatch = favoriteRepo.GetFavoriteListingIdsAsync(userBId, new[] { tempListingId }).GetAwaiter().GetResult();
+                List<FavoriteListingItemModel> favListB = favoriteRepo.GetUserFavoriteListingsAsync(userBId).GetAwaiter().GetResult();
+                bool leakedToOther = false;
+                for (int i = 0; i < favListB.Count; i++)
+                {
+                    if (favListB[i].Listing != null && favListB[i].Listing.Id == tempListingId)
+                    {
+                        leakedToOther = true;
+                        break;
+                    }
+                }
+                if (isFavOther || otherBatch.Contains(tempListingId) || leakedToOther)
+                {
+                    Console.Error.WriteLine("FAVORITE SMOKE TEST: FAIL -> Senaryo 4 (Kullanıcı izolasyonu) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[FAVORITE-SMOKE] 4. User Isolation      : PASS");
+
+                // 5. Favori kaldırma
+                FavoriteWriteDbResult rem1 = favoriteRepo.RemoveFavoriteAsync(userAId, tempListingId).GetAwaiter().GetResult();
+                bool afterRem = favoriteRepo.IsFavoriteAsync(userAId, tempListingId).GetAwaiter().GetResult();
+                if (rem1.RemoveOutcome != FavoriteRemoveOutcome.Removed || rem1.IsFavorite || !rem1.WasChanged || afterRem)
+                {
+                    Console.Error.WriteLine("FAVORITE SMOKE TEST: FAIL -> Senaryo 5 (Favori kaldırma) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[FAVORITE-SMOKE] 5. Remove Favorite     : PASS");
+
+                // 6. Tekrarlanan kaldırma işlemi (idempotent)
+                FavoriteWriteDbResult rem2 = favoriteRepo.RemoveFavoriteAsync(userAId, tempListingId).GetAwaiter().GetResult();
+                if (rem2.RemoveOutcome != FavoriteRemoveOutcome.AlreadyAbsent || rem2.IsFavorite || rem2.WasChanged)
+                {
+                    Console.Error.WriteLine("FAVORITE SMOKE TEST: FAIL -> Senaryo 6 (Tekrarlanan kaldırma idempotency) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[FAVORITE-SMOKE] 6. Idempotent Remove   : PASS (AlreadyAbsent)");
+
+                // Senaryo 7 & 8 hazırlık: userA favoriye ekler, ardından ilan pasifleştirilir
+                FavoriteWriteDbResult reAdd = favoriteRepo.AddFavoriteAsync(userAId, tempListingId).GetAwaiter().GetResult();
+                if (reAdd.AddOutcome != FavoriteAddOutcome.Added)
+                {
+                    Console.Error.WriteLine("FAVORITE SMOKE TEST: FAIL -> Pasifleştirme öncesi favori eklenemedi.");
+                    return 1;
+                }
+
+                listingRepo.ChangeListingStatusAsync(userAId, tempListingId, ListingStatus.Inactive).GetAwaiter().GetResult();
+
+                // 7. Görünür olmayan ilana yeni favori ekleme engeli
+                FavoriteWriteDbResult addHidden = favoriteRepo.AddFavoriteAsync(userBId, tempListingId).GetAwaiter().GetResult();
+                if (addHidden.AddOutcome != FavoriteAddOutcome.ListingNotVisible || addHidden.IsFavorite || addHidden.WasChanged)
+                {
+                    Console.Error.WriteLine("FAVORITE SMOKE TEST: FAIL -> Senaryo 7 (Görünür olmayan ilana favori engeli) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[FAVORITE-SMOKE] 7. Hidden Add Blocked  : PASS (ListingNotVisible)");
+
+                // 8. Sonradan pasifleştirilen ilanın mevcut favori ilişkisinin korunması ve kapak gizliliği
+                List<FavoriteListingItemModel> favAfterInactive = favoriteRepo.GetUserFavoriteListingsAsync(userAId).GetAwaiter().GetResult();
+                Dictionary<int, ListingBinaryImage> hiddenCovers = favoriteRepo.GetFavoriteCoverImagesByListingIdsAsync(userAId, new[] { tempListingId }).GetAwaiter().GetResult();
+                FavoriteListingItemModel hiddenItem = null;
+                for (int i = 0; i < favAfterInactive.Count; i++)
+                {
+                    if (favAfterInactive[i].Listing != null && favAfterInactive[i].Listing.Id == tempListingId)
+                    {
+                        hiddenItem = favAfterInactive[i];
+                        break;
+                    }
+                }
+                if (hiddenItem == null || hiddenItem.DisplayCategory != FavoriteDisplayCategory.Unavailable ||
+                    hiddenItem.CanOpenDetail || hiddenCovers.ContainsKey(tempListingId))
+                {
+                    Console.Error.WriteLine("FAVORITE SMOKE TEST: FAIL -> Senaryo 8 (Pasifleştirilen favori koruması / görsel gizliliği) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[FAVORITE-SMOKE] 8. Passive Preserved   : PASS (Unavailable, CanOpenDetail=False, CoverHidden)");
+
+                // 9. Görünür olmayan favorinin kaldırılması
+                FavoriteWriteDbResult remHidden = favoriteRepo.RemoveFavoriteAsync(userAId, tempListingId).GetAwaiter().GetResult();
+                if (remHidden.RemoveOutcome != FavoriteRemoveOutcome.Removed || remHidden.IsFavorite || !remHidden.WasChanged)
+                {
+                    Console.Error.WriteLine("FAVORITE SMOKE TEST: FAIL -> Senaryo 9 (Görünür olmayan favori kaldırma) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[FAVORITE-SMOKE] 9. Remove Non-Visible  : PASS");
+
+                // 10. İlan silindiğinde favorilerin ON DELETE CASCADE ile temizlenmesi
+                listingRepo.ChangeListingStatusAsync(userAId, tempListingId, ListingStatus.Active).GetAwaiter().GetResult();
+                favoriteRepo.AddFavoriteAsync(userAId, tempListingId).GetAwaiter().GetResult();
+                favoriteRepo.AddFavoriteAsync(userBId, tempListingId).GetAwaiter().GetResult();
+
+                int cascadeListingId = tempListingId;
+                listingRepo.DeleteListingAsync(userAId, cascadeListingId).GetAwaiter().GetResult();
+                tempListingId = 0;
+
+                bool afterCascadeA = favoriteRepo.IsFavoriteAsync(userAId, cascadeListingId).GetAwaiter().GetResult();
+                bool afterCascadeB = favoriteRepo.IsFavoriteAsync(userBId, cascadeListingId).GetAwaiter().GetResult();
+                if (afterCascadeA || afterCascadeB)
+                {
+                    Console.Error.WriteLine("FAVORITE SMOKE TEST: FAIL -> Senaryo 10 (ON DELETE CASCADE) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[FAVORITE-SMOKE] 10. Cascade Cleanup    : PASS (listing_id=" + cascadeListingId + " ve favorileri temizlendi)");
+                Console.WriteLine("[FAVORITE-SMOKE] Sequence Note          : Identity sequence değerleri delete ile geri sarılmaz (PostgreSQL standardı).");
+                Console.WriteLine("FAVORITE SMOKE TEST: PASS");
+                return 0;
+            }
+            catch (InvalidOperationException ex)
+            {
+                Console.Error.WriteLine("FAVORITE SMOKE TEST: FAIL -> " + ex.Message);
+                return 1;
+            }
+            catch (Exception ex)
+            {
+                DatabaseErrorInfo err = PostgresErrorTranslator.Translate(ex);
+                Console.Error.WriteLine("FAVORITE SMOKE TEST: FAIL -> " + err.UserMessage);
+                return 1;
+            }
+            finally
+            {
+                if (tempListingId > 0 && container != null && userAId > 0)
+                {
+                    try
+                    {
+                        container.ListingRepository.DeleteListingAsync(userAId, tempListingId).GetAwaiter().GetResult();
+                        Console.WriteLine("[FAVORITE-SMOKE] Failsafe Cleanup       : Geçici listing_id=" + tempListingId + " temizlendi.");
+                    }
+                    catch
+                    {
+                        Console.Error.WriteLine("[FAVORITE-SMOKE] Failsafe Cleanup WARN  : Geçici listing_id=" + tempListingId + " otomatik temizlenemedi.");
+                    }
+                }
+
+                if (container != null)
+                {
+                    container.Dispose();
+                    Console.WriteLine("[FAVORITE-SMOKE] Resource Disposal      : Completed");
                 }
 
                 Console.Out.Flush();

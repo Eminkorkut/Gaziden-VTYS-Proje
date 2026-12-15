@@ -39,11 +39,13 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private readonly List<ListingPreviewModel> _allListings = new List<ListingPreviewModel>();
         private readonly List<Image> _ownedCardImages = new List<Image>();
+        private readonly HashSet<int> _inFlightFavoriteIds = new HashSet<int>();
         private InMemoryListingStore _listingStore;
         private InMemoryFavoriteStore _favoriteStore;
         private InMemoryUserStore _userStore;
         private ListingService _listingService;
         private CatalogService _catalogService;
+        private FavoriteService _favoriteService;
         private SessionManager _sessionManager;
         private bool _isPostgresMode;
         private bool _postgresFiltersInitialized;
@@ -52,6 +54,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
         private long _modelRequestSequence;
         private CancellationTokenSource _loadCts;
         private CancellationTokenSource _modelCts;
+        private CancellationTokenSource _favoriteCts;
         private string _searchQuery = string.Empty;
         private bool _isInitializing;
         private bool _dataLoaded;
@@ -59,6 +62,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
         public event EventHandler<ListingPreviewModel> ListingSelected;
         public event EventHandler SearchResetRequested;
         public event EventHandler SessionInvalidated;
+        public event EventHandler<int> FavoriteChanged;
 
         public HomeControl()
         {
@@ -128,6 +132,15 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             CatalogService catalogService,
             SessionManager sessionManager)
         {
+            SetPostgresServices(listingService, catalogService, null, sessionManager);
+        }
+
+        public void SetPostgresServices(
+            ListingService listingService,
+            CatalogService catalogService,
+            FavoriteService favoriteService,
+            SessionManager sessionManager)
+        {
             if (listingService == null)
             {
                 throw new ArgumentNullException("listingService");
@@ -145,6 +158,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
             _listingService = listingService;
             _catalogService = catalogService;
+            _favoriteService = favoriteService;
             _sessionManager = sessionManager;
             _isPostgresMode = true;
             _listingStore = null;
@@ -156,6 +170,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
         {
             CancelTokenSourceSafely(_loadCts);
             CancelTokenSourceSafely(_modelCts);
+            CancelTokenSourceSafely(_favoriteCts);
         }
 
         public async Task RefreshPostgresAsync()
@@ -1110,12 +1125,11 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             }
         }
 
-        private void Card_FavoriteToggled(object sender, int listingId)
+        private async void Card_FavoriteToggled(object sender, int listingId)
         {
             if (_isPostgresMode)
             {
-                lblFilterError.ForeColor = AppTheme.Dark;
-                lblFilterError.Text = "Favori ekleme ve kaldırma işlemleri Faz 6.4.5 kapsamında etkinleştirilecektir.";
+                await TogglePostgresFavoriteAsync(sender as ListingCardControl, listingId);
                 return;
             }
 
@@ -1124,6 +1138,94 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 bool isNowFavorite;
                 _favoriteStore.ToggleFavorite(_listingStore.CurrentUserId, listingId, out isNowFavorite);
             }
+        }
+
+        private async Task TogglePostgresFavoriteAsync(ListingCardControl card, int listingId)
+        {
+            if (!_isPostgresMode || _favoriteService == null || listingId <= 0 || _inFlightFavoriteIds.Contains(listingId))
+            {
+                return;
+            }
+
+            ListingPreviewModel listing = _allListings.FirstOrDefault(x => x.Id == listingId);
+            if (listing == null)
+            {
+                return;
+            }
+
+            bool desiredFavoriteState = !listing.IsFavorite;
+            SessionContext activeSession = _sessionManager != null ? _sessionManager.CurrentSession : null;
+
+            _inFlightFavoriteIds.Add(listingId);
+            if (card != null && !card.IsDisposed)
+            {
+                card.SetFavoriteBusy(true);
+            }
+
+            if (_favoriteCts == null || _favoriteCts.IsCancellationRequested)
+            {
+                _favoriteCts = new CancellationTokenSource();
+            }
+
+            FavoriteMutationResult result = null;
+            try
+            {
+                result = await _favoriteService.SetFavoriteAsync(listingId, desiredFavoriteState, _favoriteCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            finally
+            {
+                _inFlightFavoriteIds.Remove(listingId);
+                if (card != null && !card.IsDisposed)
+                {
+                    card.SetFavoriteBusy(false);
+                }
+            }
+
+            if (IsDisposed || !IsHandleCreated ||
+                _sessionManager == null || !_sessionManager.IsSessionActive(activeSession))
+            {
+                return;
+            }
+
+            if (result == null || result.SessionInvalidated)
+            {
+                RaiseSessionInvalidated();
+                return;
+            }
+
+            listing.IsFavorite = result.IsFavorite;
+            RefreshListingFavoriteVisual(listingId);
+
+            if (!result.IsSuccess)
+            {
+                lblFilterError.ForeColor = AppTheme.Error;
+                lblFilterError.Text = string.IsNullOrWhiteSpace(result.ErrorMessage)
+                    ? "Favori durumu güncellenemedi."
+                    : result.ErrorMessage;
+                return;
+            }
+
+            lblFilterError.Text = string.Empty;
+            EventHandler<int> handler = FavoriteChanged;
+            if (handler != null)
+            {
+                handler(this, listingId);
+            }
+        }
+
+        public void UpdateListingFavoriteState(int listingId, bool isFavorite)
+        {
+            ListingPreviewModel listing = _allListings.FirstOrDefault(x => x.Id == listingId);
+            if (listing != null)
+            {
+                listing.IsFavorite = isFavorite;
+            }
+
+            RefreshListingFavoriteVisual(listingId);
         }
 
         public void RefreshListingFavoriteVisual(int listingId)
