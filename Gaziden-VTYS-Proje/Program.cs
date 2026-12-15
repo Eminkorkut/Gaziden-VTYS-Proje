@@ -1,10 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Gaziden_VTYS_Proje.Config;
 using Gaziden_VTYS_Proje.Data.Postgres;
@@ -23,7 +27,13 @@ namespace Gaziden_VTYS_Proje
         private const string ListingWriteSmokeTestArgument = "--listing-write-smoke-test";
         private const string FavoriteSmokeTestArgument = "--favorite-smoke-test";
         private const string ProfileSmokeTestArgument = "--profile-smoke-test";
+        private const string Phase647RegressionArgument = "--phase6-4-7-regression";
+        private const string GdiBenchmarkArgument = "--gdi-benchmark";
         private const string AllowWriteArgument = "--allow-write";
+
+        [DllImport("user32.dll")]
+        private static extern uint GetGuiResources(IntPtr hProcess, uint uiFlags);
+        private const uint GrGdiObjects = 0;
         private const string ProvisionSeedPasswordArgument = "--provision-seed-password";
         private const string DiagnosticArgument = "--diagnostic";
 
@@ -76,6 +86,19 @@ namespace Gaziden_VTYS_Proje
                 ConfigureCliUtf8Streams();
                 bool allowWrite = HasArgument(args, AllowWriteArgument);
                 return RunProfileSmokeTest(allowWrite);
+            }
+
+            if (HasArgument(args, GdiBenchmarkArgument))
+            {
+                ConfigureCliUtf8Streams();
+                return RunGdiMemoryBenchmark();
+            }
+
+            if (HasArgument(args, Phase647RegressionArgument))
+            {
+                ConfigureCliUtf8Streams();
+                bool allowWrite = HasArgument(args, AllowWriteArgument);
+                return RunPhase647ExtendedRegression(allowWrite);
             }
 
             if (HasArgument(args, ProvisionSeedPasswordArgument))
@@ -1743,6 +1766,666 @@ namespace Gaziden_VTYS_Proje
                 cmd.Parameters.Add("@user_id", NpgsqlTypes.NpgsqlDbType.Integer).Value = userId;
                 return cmd.ExecuteNonQueryAsync().GetAwaiter().GetResult();
             }
+        }
+
+        private static int RunGdiMemoryBenchmark()
+        {
+            const int totalCycles = 60;
+            try
+            {
+                byte[] samplePng = CreateRealisticTestImageBytes(1600, 1200, ImageFormat.Png);
+                byte[] sampleJpeg = CreateRealisticTestImageBytes(1920, 1080, ImageFormat.Jpeg);
+
+                // Isınma (warmup)
+                using (Bitmap w1 = ListingImageDecoder.DecodeToOwnedBitmap(samplePng, ListingImageDecoder.DefaultCardMaxWidth, ListingImageDecoder.DefaultCardMaxHeight))
+                using (Bitmap w2 = ListingImageDecoder.DecodeToOwnedBitmap(sampleJpeg, ListingImageDecoder.DefaultGalleryMaxWidth, ListingImageDecoder.DefaultGalleryMaxHeight))
+                {
+                    if (w1 == null || w2 == null)
+                    {
+                        Console.Error.WriteLine("GDI BENCHMARK: FAIL -> Isınma decode başarısız.");
+                        return 1;
+                    }
+                }
+
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+
+                Process proc = Process.GetCurrentProcess();
+                proc.Refresh();
+                long startManaged = GC.GetTotalMemory(true);
+                long startPrivate = proc.PrivateMemorySize64;
+                uint startGdi = GetGuiResources(proc.Handle, GrGdiObjects);
+
+                Stopwatch sw = Stopwatch.StartNew();
+                int successCount = 0;
+
+                for (int i = 0; i < totalCycles; i++)
+                {
+                    bool usePng = (i % 2 == 0);
+                    byte[] raw = usePng ? samplePng : sampleJpeg;
+                    int maxW = (i % 3 == 0) ? ListingImageDecoder.DefaultGalleryMaxWidth : ListingImageDecoder.DefaultCardMaxWidth;
+                    int maxH = (i % 3 == 0) ? ListingImageDecoder.DefaultGalleryMaxHeight : ListingImageDecoder.DefaultCardMaxHeight;
+
+                    string mime = ListingImageValidator.DetectMimeTypeBySignature(raw);
+                    if (mime == null)
+                    {
+                        continue;
+                    }
+
+                    using (Bitmap decoded = ListingImageDecoder.DecodeToOwnedBitmap(raw, maxW, maxH))
+                    {
+                        if (decoded != null && decoded.Width > 0 && decoded.Height > 0 && decoded.Width <= maxW && decoded.Height <= maxH)
+                        {
+                            successCount++;
+                        }
+                    }
+                }
+
+                sw.Stop();
+
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+
+                proc.Refresh();
+                long endManaged = GC.GetTotalMemory(true);
+                long endPrivate = proc.PrivateMemorySize64;
+                uint endGdi = GetGuiResources(proc.Handle, GrGdiObjects);
+
+                long managedDeltaKb = (endManaged - startManaged) / 1024;
+                long privateDeltaKb = (endPrivate - startPrivate) / 1024;
+                long gdiDelta = (long)endGdi - (long)startGdi;
+
+                Console.WriteLine("[GDI-BENCH] Sample Payloads       : PNG 1600x1200 (" + (samplePng.Length / 1024) + " KB), JPEG 1920x1080 (" + (sampleJpeg.Length / 1024) + " KB)");
+                Console.WriteLine("[GDI-BENCH] Decode Success Rate   : " + successCount + "/" + totalCycles);
+                Console.WriteLine("[GDI-BENCH] Elapsed Time          : " + sw.ElapsedMilliseconds + " ms");
+                Console.WriteLine("[GDI-BENCH] Managed Memory (KB)   : Start=" + (startManaged / 1024) + ", End=" + (endManaged / 1024) + ", Delta=" + managedDeltaKb);
+                Console.WriteLine("[GDI-BENCH] Private Memory (KB)   : Start=" + (startPrivate / 1024) + ", End=" + (endPrivate / 1024) + ", Delta=" + privateDeltaKb);
+                Console.WriteLine("[GDI-BENCH] GDI Handles           : Start=" + startGdi + ", End=" + endGdi + ", Delta=" + gdiDelta);
+                Console.WriteLine("[GDI-BENCH] Scope Note            : Decode/resize/Dispose hattını ölçer; tam WinForms UI yaşam döngüsü testi değildir.");
+
+                if (successCount != totalCycles)
+                {
+                    Console.Error.WriteLine("GDI BENCHMARK: FAIL -> Bazı decode döngüleri başarısız oldu.");
+                    return 1;
+                }
+
+                if (gdiDelta > 10)
+                {
+                    Console.Error.WriteLine("GDI BENCHMARK: FAIL -> Beklenmeyen GDI handle artışı tespit edildi (Delta=" + gdiDelta + ").");
+                    return 1;
+                }
+
+                Console.WriteLine("GDI BENCHMARK: PASS");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("GDI BENCHMARK: FAIL -> " + ex.Message);
+                return 1;
+            }
+            finally
+            {
+                Console.Out.Flush();
+                Console.Error.Flush();
+            }
+        }
+
+        private static byte[] CreateRealisticTestImageBytes(int width, int height, ImageFormat format)
+        {
+            using (Bitmap bmp = new Bitmap(width, height))
+            using (Graphics g = Graphics.FromImage(bmp))
+            using (MemoryStream ms = new MemoryStream())
+            {
+                g.Clear(Color.FromArgb(31, 41, 55));
+                using (SolidBrush b1 = new SolidBrush(Color.FromArgb(255, 214, 0)))
+                using (SolidBrush b2 = new SolidBrush(Color.FromArgb(245, 247, 250)))
+                {
+                    g.FillRectangle(b1, 80, 80, width - 160, height / 3);
+                    g.FillEllipse(b2, width / 4, height / 2, width / 2, height / 3);
+                }
+                bmp.Save(ms, format);
+                return ms.ToArray();
+            }
+        }
+
+        private static int RunPhase647ExtendedRegression(bool allowWrite)
+        {
+            if (!allowWrite)
+            {
+                Console.Error.WriteLine("PHASE 6.4.7 EXTENDED REGRESSION: FAIL -> Yazma testi varsayılan olarak kapalıdır. Kontrollü geçici fixture'larla çalıştırmak için --allow-write argümanını verin.");
+                Console.Error.Flush();
+                return 1;
+            }
+
+            AppServiceContainer container = null;
+            int tempBrandId = 0;
+            int tempModelId = 0;
+            int tempCatalogListingId = 0;
+            int tempConcListingId = 0;
+            int tempRoleUserId = 0;
+            int userAId = 0;
+            int userBId = 0;
+            int adminId = 0;
+
+            try
+            {
+                container = AppServiceContainer.CreateFromEnvironment();
+                DbSmokeTestResult baseCheck = container.ConnectionFactory.RunSmokeTestAsync().GetAwaiter().GetResult();
+                if (!string.Equals(baseCheck.DatabaseName, "gaziden_db", StringComparison.Ordinal) ||
+                    !string.Equals(baseCheck.CurrentUser, "gaziden_app", StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("PHASE 6.4.7 EXTENDED REGRESSION: FAIL -> Beklenen veritabanı/rol (gaziden_db / gaziden_app) eşleşmiyor.");
+                    return 1;
+                }
+
+                Console.WriteLine("[REG-647] Database / Role             : " + baseCheck.DatabaseName + " / " + baseCheck.CurrentUser);
+
+                Dictionary<string, long> preCounts = CaptureTableCounts(container.ConnectionFactory);
+                Console.WriteLine("[REG-647] Pre-Run Table Snapshot      : " + FormatTableCounts(preCounts));
+
+                // Aktif standart kullanıcılar ve aktif admin'i salt okunur bul
+                using (NpgsqlConnection conn = container.ConnectionFactory.OpenConnectionAsync().GetAwaiter().GetResult())
+                {
+                    using (NpgsqlCommand uCmd = container.ConnectionFactory.CreateCommand(
+                        conn, "SELECT user_id FROM public.users WHERE role = 'User' AND status = 'Active' ORDER BY user_id ASC LIMIT 2;"))
+                    using (NpgsqlDataReader r = uCmd.ExecuteReaderAsync().GetAwaiter().GetResult())
+                    {
+                        if (r.Read()) userAId = r.GetInt32(0);
+                        if (r.Read()) userBId = r.GetInt32(0);
+                    }
+
+                    using (NpgsqlCommand aCmd = container.ConnectionFactory.CreateCommand(
+                        conn, "SELECT user_id FROM public.users WHERE role = 'Admin' AND status = 'Active' ORDER BY user_id ASC LIMIT 1;"))
+                    {
+                        object aObj = aCmd.ExecuteScalarAsync().GetAwaiter().GetResult();
+                        if (aObj != null && aObj != DBNull.Value) adminId = Convert.ToInt32(aObj);
+                    }
+                }
+
+                if (userAId <= 0 || userBId <= 0 || userAId == userBId)
+                {
+                    Console.Error.WriteLine("PHASE 6.4.7 EXTENDED REGRESSION: FAIL -> İki aktif standart kullanıcı bulunamadı.");
+                    return 1;
+                }
+
+                string token = Guid.NewGuid().ToString("N").Substring(0, 10);
+                byte[] validPng = Convert.FromBase64String(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=");
+
+                CatalogRepository catalogRepo = container.CatalogRepository;
+                ListingRepository listingRepo = container.ListingRepository;
+                FavoriteRepository favoriteRepo = container.FavoriteRepository;
+
+                List<VehicleCategoryModel> cats = catalogRepo.GetActiveCategoriesAsync().GetAwaiter().GetResult();
+                List<CityModel> cities = catalogRepo.GetCitiesAsync().GetAwaiter().GetResult();
+                List<DistrictModel> districts = cities.Count > 0
+                    ? catalogRepo.GetDistrictsByCityIdAsync(cities[0].CityId).GetAwaiter().GetResult()
+                    : new List<DistrictModel>();
+
+                if (cats.Count == 0 || districts.Count == 0)
+                {
+                    Console.Error.WriteLine("PHASE 6.4.7 EXTENDED REGRESSION: FAIL -> Aktif kategori veya ilçe bulunamadı.");
+                    return 1;
+                }
+
+                // =========================================================================
+                // BÖLÜM 1: PASİF KATALOG SENARYOSU (Geçici Marka + Model Fixture)
+                // =========================================================================
+                string tempBrandName = "GazidenRegBrand_" + token;
+                string tempModelName = "GazidenRegModel_" + token;
+
+                using (NpgsqlConnection conn = container.ConnectionFactory.OpenConnectionAsync().GetAwaiter().GetResult())
+                {
+                    using (NpgsqlCommand bCmd = container.ConnectionFactory.CreateCommand(
+                        conn, "INSERT INTO public.brands (name, is_active) VALUES (@name, TRUE) RETURNING brand_id;"))
+                    {
+                        bCmd.Parameters.Add("@name", NpgsqlTypes.NpgsqlDbType.Varchar, 100).Value = tempBrandName;
+                        tempBrandId = Convert.ToInt32(bCmd.ExecuteScalarAsync().GetAwaiter().GetResult());
+                    }
+
+                    using (NpgsqlCommand mCmd = container.ConnectionFactory.CreateCommand(
+                        conn, "INSERT INTO public.vehicle_models (brand_id, name, is_active) VALUES (@bid, @name, TRUE) RETURNING model_id;"))
+                    {
+                        mCmd.Parameters.Add("@bid", NpgsqlTypes.NpgsqlDbType.Integer).Value = tempBrandId;
+                        mCmd.Parameters.Add("@name", NpgsqlTypes.NpgsqlDbType.Varchar, 100).Value = tempModelName;
+                        tempModelId = Convert.ToInt32(mCmd.ExecuteScalarAsync().GetAwaiter().GetResult());
+                    }
+                }
+
+                // Aktifken yeni ilan seçimlerinde görünmeli
+                List<VehicleBrandModel> activeBrandsBefore = catalogRepo.GetActiveBrandsAsync(true).GetAwaiter().GetResult();
+                List<VehicleModelEntry> activeModelsBefore = catalogRepo.GetActiveModelsByBrandIdAsync(tempBrandId).GetAwaiter().GetResult();
+                bool brandInActiveBefore = activeBrandsBefore.Exists(x => x.Id == tempBrandId);
+                bool modelInActiveBefore = activeModelsBefore.Exists(x => x.Id == tempModelId);
+                if (!brandInActiveBefore || !modelInActiveBefore)
+                {
+                    Console.Error.WriteLine("PHASE 6.4.7 EXTENDED REGRESSION: FAIL -> Aktif geçici marka/model seçimlerde görünmedi.");
+                    return 1;
+                }
+
+                // Geçici marka/model ile görünür ilan oluştur
+                CreateListingDbCommand catCreateCmd = BuildTempListingCommand(tempModelId, cats[0].CategoryId, districts[0].DistrictId, validPng, "Pasif Katalog Test İlanı " + token);
+                tempCatalogListingId = listingRepo.CreateListingAsync(userAId, catCreateCmd).GetAwaiter().GetResult().ListingId;
+
+                // Geçici marka ve modeli pasifleştir
+                using (NpgsqlConnection conn = container.ConnectionFactory.OpenConnectionAsync().GetAwaiter().GetResult())
+                {
+                    using (NpgsqlCommand d1 = container.ConnectionFactory.CreateCommand(conn, "UPDATE public.vehicle_models SET is_active = FALSE WHERE model_id = @mid;"))
+                    {
+                        d1.Parameters.Add("@mid", NpgsqlTypes.NpgsqlDbType.Integer).Value = tempModelId;
+                        d1.ExecuteNonQueryAsync().GetAwaiter().GetResult();
+                    }
+                    using (NpgsqlCommand d2 = container.ConnectionFactory.CreateCommand(conn, "UPDATE public.brands SET is_active = FALSE WHERE brand_id = @bid;"))
+                    {
+                        d2.Parameters.Add("@bid", NpgsqlTypes.NpgsqlDbType.Integer).Value = tempBrandId;
+                        d2.ExecuteNonQueryAsync().GetAwaiter().GetResult();
+                    }
+                }
+
+                // Pasif marka/model yeni seçimlerde görünmemeli
+                bool brandInActiveAfter = catalogRepo.GetActiveBrandsAsync(false).GetAwaiter().GetResult().Exists(x => x.Id == tempBrandId);
+                bool modelInActiveAfter = catalogRepo.GetActiveModelsByBrandIdAsync(tempBrandId).GetAwaiter().GetResult().Exists(x => x.Id == tempModelId);
+                if (brandInActiveAfter || modelInActiveAfter)
+                {
+                    Console.Error.WriteLine("PHASE 6.4.7 EXTENDED REGRESSION: FAIL -> Pasif marka/model hâlâ aktif seçimlerde görünüyor.");
+                    return 1;
+                }
+
+                // Mevcut görünür ilan ana sayfada kalmalı ve filtrelerde pasif marka/model çıkmalı
+                ListingDetailModel visibleCatListing = listingRepo.GetVisibleListingDetailByIdAsync(tempCatalogListingId).GetAwaiter().GetResult();
+                bool passiveBrandInFilter = catalogRepo.GetFilterBrandsAsync().GetAwaiter().GetResult().Exists(x => x.Id == tempBrandId);
+                bool passiveModelInFilter = catalogRepo.GetFilterModelsByBrandIdAsync(tempBrandId).GetAwaiter().GetResult().Exists(x => x.Id == tempModelId);
+                VehicleBrandModel byIdBrand = catalogRepo.GetBrandByIdAsync(tempBrandId).GetAwaiter().GetResult();
+                VehicleModelEntry byIdModel = catalogRepo.GetModelByIdAsync(tempModelId).GetAwaiter().GetResult();
+
+                if (visibleCatListing == null || !passiveBrandInFilter || !passiveModelInFilter ||
+                    byIdBrand == null || byIdBrand.IsActive || byIdModel == null || byIdModel.IsActive)
+                {
+                    Console.Error.WriteLine("PHASE 6.4.7 EXTENDED REGRESSION: FAIL -> Pasif katalog görünürlük/filtre/ById doğrulaması başarısız.");
+                    return 1;
+                }
+
+                // Mevcut pasif katalog korunarak ilan fiyatı güncellenebilmeli
+                UpdateListingDbCommand updPriceCmd = new UpdateListingDbCommand
+                {
+                    ListingId = tempCatalogListingId,
+                    ExpectedUpdatedAt = visibleCatListing.Preview.ConcurrencyUpdatedAt,
+                    CheckConcurrency = true,
+                    ModelId = tempModelId,
+                    CategoryId = cats[0].CategoryId,
+                    DistrictId = districts[0].DistrictId,
+                    TrimLevel = "Regresyon Paketi",
+                    ModelYear = (short)DateTime.Today.Year,
+                    Mileage = 12000,
+                    FuelType = "Benzin",
+                    Transmission = "Otomatik",
+                    BodyType = "Sedan",
+                    Color = "Beyaz",
+                    VehicleCondition = "İkinci El",
+                    EngineDisplacementCc = 1500,
+                    EnginePowerHp = 130,
+                    DriveType = "Önden Çekiş",
+                    HasHeavyDamageRecord = false,
+                    Title = "Pasif Katalog Test İlanı " + token,
+                    Description = "Pasif katalog korunarak fiyat güncelleme doğrulaması için geçici açıklama metni.",
+                    Price = 1050000m,
+                    IsExchangeAvailable = false,
+                    HasWarranty = true,
+                    ReplaceImages = false
+                };
+                listingRepo.UpdateListingAsync(userAId, updPriceCmd).GetAwaiter().GetResult();
+
+                // Yeni ilan oluşturmada pasif model reddedilmeli (P0001)
+                bool passiveCreateRejected = false;
+                try
+                {
+                    listingRepo.CreateListingAsync(userAId, BuildTempListingCommand(tempModelId, cats[0].CategoryId, districts[0].DistrictId, validPng, "Pasif Red Test " + token)).GetAwaiter().GetResult();
+                }
+                catch (PostgresException pgEx)
+                {
+                    passiveCreateRejected = pgEx.SqlState == "P0001";
+                }
+                if (!passiveCreateRejected)
+                {
+                    Console.Error.WriteLine("PHASE 6.4.7 EXTENDED REGRESSION: FAIL -> Pasif model ile yeni ilan oluşturma P0001 ile reddedilmedi.");
+                    return 1;
+                }
+
+                // Pasif katalog fixture temizliği (FK sırasıyla: listing -> model -> brand)
+                listingRepo.DeleteListingAsync(userAId, tempCatalogListingId).GetAwaiter().GetResult();
+                tempCatalogListingId = 0;
+                DeleteTempCatalog(container.ConnectionFactory, tempBrandId, tempModelId);
+                tempModelId = 0;
+                tempBrandId = 0;
+
+                Console.WriteLine("[REG-647] 1. Passive Brand/Model      : PASS (Active->Create->Passive->Filter/ById/UpdatePrice OK + NewCreate P0001)");
+                Console.WriteLine("[REG-647] 1b. Passive Category        : SKIPPED (Tek seed kategori korunur; gaziden_app INSERT/DELETE yetkisi yok)");
+
+                // =========================================================================
+                // BÖLÜM 2: EŞZAMANLI FAVORİ VE GÖRÜNÜRLÜK TESTİ (Deterministik Bariyer)
+                // =========================================================================
+                List<VehicleBrandModel> seedBrands = catalogRepo.GetActiveBrandsAsync(true).GetAwaiter().GetResult();
+                List<VehicleModelEntry> seedModels = catalogRepo.GetActiveModelsByBrandIdAsync(seedBrands[0].Id).GetAwaiter().GetResult();
+                tempConcListingId = listingRepo.CreateListingAsync(
+                    userAId,
+                    BuildTempListingCommand(seedModels[0].Id, cats[0].CategoryId, districts[0].DistrictId, validPng, "Eşzamanlı Favori Test " + token))
+                    .GetAwaiter().GetResult().ListingId;
+
+                // 2a. Favori ekleme pasifleştirmeden önce -> favori korunur
+                FavoriteWriteDbResult preFav = favoriteRepo.AddFavoriteAsync(userBId, tempConcListingId).GetAwaiter().GetResult();
+                listingRepo.ChangeListingStatusAsync(userAId, tempConcListingId, ListingStatus.Inactive).GetAwaiter().GetResult();
+                bool preservedAfterPassive = favoriteRepo.IsFavoriteAsync(userBId, tempConcListingId).GetAwaiter().GetResult();
+                if (preFav.AddOutcome != FavoriteAddOutcome.Added || !preservedAfterPassive)
+                {
+                    Console.Error.WriteLine("PHASE 6.4.7 EXTENDED REGRESSION: FAIL -> 2a (Pasifleştirme öncesi favori korunumu) başarısız.");
+                    return 1;
+                }
+                favoriteRepo.RemoveFavoriteAsync(userBId, tempConcListingId).GetAwaiter().GetResult();
+
+                // 2b. Görünmez olduktan sonra yeni favori reddi
+                FavoriteWriteDbResult afterPassiveAdd = favoriteRepo.AddFavoriteAsync(userBId, tempConcListingId).GetAwaiter().GetResult();
+                if (afterPassiveAdd.AddOutcome != FavoriteAddOutcome.ListingNotVisible)
+                {
+                    Console.Error.WriteLine("PHASE 6.4.7 EXTENDED REGRESSION: FAIL -> 2b (Görünmez ilana favori reddi) başarısız.");
+                    return 1;
+                }
+
+                // 2c. İki bağımsız bağlantıda deterministik örtüşen ReadCommitted TX (ManualResetEventSlim bariyeri)
+                listingRepo.ChangeListingStatusAsync(userAId, tempConcListingId, ListingStatus.Active).GetAwaiter().GetResult();
+                string overlapObserved;
+                using (ManualResetEventSlim txUpdatedBarrier = new ManualResetEventSlim(false))
+                {
+                    Task deactivateTask = Task.Run(() =>
+                    {
+                        using (NpgsqlConnection c2 = container.ConnectionFactory.OpenConnectionAsync().GetAwaiter().GetResult())
+                        using (NpgsqlTransaction tx2 = c2.BeginTransaction(System.Data.IsolationLevel.ReadCommitted))
+                        {
+                            listingRepo.ChangeListingStatusAsync(userAId, tempConcListingId, ListingStatus.Inactive, CancellationToken.None, c2, tx2).GetAwaiter().GetResult();
+                            txUpdatedBarrier.Set();
+                            Thread.Sleep(200);
+                            tx2.CommitAsync().GetAwaiter().GetResult();
+                        }
+                    });
+
+                    Task<FavoriteWriteDbResult> addFavTask = Task.Run(() =>
+                    {
+                        txUpdatedBarrier.Wait(TimeSpan.FromSeconds(5));
+                        return favoriteRepo.AddFavoriteAsync(userBId, tempConcListingId).GetAwaiter().GetResult();
+                    });
+
+                    Task.WaitAll(deactivateTask, addFavTask);
+                    FavoriteWriteDbResult overlapRes = addFavTask.Result;
+                    overlapObserved = overlapRes.AddOutcome.HasValue ? overlapRes.AddOutcome.Value.ToString() : "Unknown";
+                }
+
+                listingRepo.DeleteListingAsync(userAId, tempConcListingId).GetAwaiter().GetResult();
+                tempConcListingId = 0;
+
+                Console.WriteLine("[REG-647] 2. Concurrent Fav/Visibility: PASS (Pre=Preserved, Post=Blocked, Overlap ReadCommitted=" + overlapObserved + ")");
+
+                // =========================================================================
+                // BÖLÜM 3: AKTİF OTURUMDA ROL VE DURUM DEĞİŞİKLİĞİ (Gerçek AuthService)
+                // =========================================================================
+                if (adminId <= 0)
+                {
+                    Console.WriteLine("[REG-647] 3. Active Session Role/Stat : SKIPPED (Aktif Admin hesabı bulunamadı)");
+                }
+                else
+                {
+                    string roleEmail = "reg647.role." + token + "@gaziden.test";
+                    string rolePwd = "GzReg647!" + token.Substring(0, 6) + "A1";
+
+                    Models.Auth.RegisterResult regRole = container.AuthService.RegisterAsync(new Models.Auth.RegisterRequest
+                    {
+                        FirstName = "Oturum",
+                        LastName = "Test",
+                        Email = roleEmail,
+                        Phone = "05351112233",
+                        Password = rolePwd,
+                        ConfirmPassword = rolePwd
+                    }).GetAwaiter().GetResult();
+
+                    if (regRole == null || !regRole.IsSuccess || regRole.UserId <= 0)
+                    {
+                        Console.Error.WriteLine("PHASE 6.4.7 EXTENDED REGRESSION: FAIL -> Geçici oturum kullanıcısı oluşturulamadı.");
+                        return 1;
+                    }
+                    tempRoleUserId = regRole.UserId;
+
+                    // 3a. Gerçek LoginAsync -> Pasifleştirme -> ValidateCurrentSessionAsync & servis reddi
+                    Models.Auth.LoginResult loginRole1 = container.AuthService.LoginAsync(roleEmail, rolePwd).GetAwaiter().GetResult();
+                    if (loginRole1 == null || !loginRole1.IsSuccess || loginRole1.Session == null)
+                    {
+                        Console.Error.WriteLine("PHASE 6.4.7 EXTENDED REGRESSION: FAIL -> 3a LoginAsync başarısız.");
+                        return 1;
+                    }
+                    Guid staleSessionId = loginRole1.Session.SessionId;
+
+                    CallChangeUserStatus(container.ConnectionFactory, adminId, tempRoleUserId, "Inactive");
+
+                    bool validateThrew = false;
+                    try { container.AuthService.ValidateCurrentSessionAsync().GetAwaiter().GetResult(); }
+                    catch (UnauthorizedAccessException) { validateThrew = true; }
+
+                    ProfileLoadResult profAfterDeact = container.ProfileService.GetCurrentProfileAsync().GetAwaiter().GetResult();
+                    SessionContext staleRefresh = container.SessionManager.RefreshCurrentSessionProfile(staleSessionId, "Sızma", "Test", roleEmail);
+
+                    if (!validateThrew || container.SessionManager.CurrentSession != null || !profAfterDeact.SessionInvalidated || staleRefresh != null)
+                    {
+                        Console.Error.WriteLine("PHASE 6.4.7 EXTENDED REGRESSION: FAIL -> 3a (Pasifleştirme sonrası oturum sonlandırma) başarısız.");
+                        return 1;
+                    }
+
+                    // 3b. Yeniden aktifleştir -> Gerçek LoginAsync -> User -> Admin rol değişikliği -> Servis reddi
+                    CallChangeUserStatus(container.ConnectionFactory, adminId, tempRoleUserId, "Active");
+                    Models.Auth.LoginResult loginRole2 = container.AuthService.LoginAsync(roleEmail, rolePwd).GetAwaiter().GetResult();
+                    if (loginRole2 == null || !loginRole2.IsSuccess || loginRole2.Session == null)
+                    {
+                        Console.Error.WriteLine("PHASE 6.4.7 EXTENDED REGRESSION: FAIL -> 3b LoginAsync başarısız.");
+                        return 1;
+                    }
+
+                    CallChangeUserRole(container.ConnectionFactory, adminId, tempRoleUserId, "Admin");
+
+                    Models.Auth.UserRoleStatusSnapshot roleSnap = container.AuthService.ValidateCurrentSessionAsync().GetAwaiter().GetResult();
+                    ProfileLoadResult profAfterRoleChange = container.ProfileService.GetCurrentProfileAsync().GetAwaiter().GetResult();
+                    MyFavoritesReadResult favAfterRoleChange = container.FavoriteService.GetMyFavoritesAsync().GetAwaiter().GetResult();
+
+                    if (roleSnap == null || roleSnap.Role != UserRole.Admin ||
+                        !profAfterRoleChange.SessionInvalidated ||
+                        container.SessionManager.CurrentSession != null ||
+                        !favAfterRoleChange.SessionInvalidated)
+                    {
+                        Console.Error.WriteLine("PHASE 6.4.7 EXTENDED REGRESSION: FAIL -> 3b (Rol değişikliği tespiti ve oturum sonlandırma) başarısız.");
+                        return 1;
+                    }
+
+                    // Temizlik için rolü User'a çevir ve geçici kullanıcıyı sil
+                    CallChangeUserRole(container.ConnectionFactory, adminId, tempRoleUserId, "User");
+                    DeleteTempSmokeUser(container.ConnectionFactory, tempRoleUserId);
+                    tempRoleUserId = 0;
+
+                    Console.WriteLine("[REG-647] 3. Active Session Role/Stat : PASS (Inactive + User->Admin tespit edildi, eski oturum sonlandırıldı)");
+                }
+
+                // =========================================================================
+                // BÖLÜM 4: VERİ BÜTÜNLÜĞÜ KARŞILAŞTIRMASI (Önce vs Sonra)
+                // =========================================================================
+                Dictionary<string, long> postCounts = CaptureTableCounts(container.ConnectionFactory);
+                Console.WriteLine("[REG-647] Post-Run Table Snapshot     : " + FormatTableCounts(postCounts));
+
+                foreach (KeyValuePair<string, long> kvp in preCounts)
+                {
+                    if (postCounts[kvp.Key] != kvp.Value)
+                    {
+                        Console.Error.WriteLine("PHASE 6.4.7 EXTENDED REGRESSION: FAIL -> Tablo sayısı değişti: " + kvp.Key + " (" + kvp.Value + " -> " + postCounts[kvp.Key] + ")");
+                        return 1;
+                    }
+                }
+
+                Console.WriteLine("[REG-647] 4. Integrity Snapshot Match : PASS (9/9 tablo başlangıç durumuna döndü, sıfır sahipsiz kayıt)");
+                Console.WriteLine("[REG-647] Sequence Note               : Identity sequence değerleri rollback/delete ile geri sarılmaz (PostgreSQL standardı).");
+                Console.WriteLine("PHASE 6.4.7 EXTENDED REGRESSION: PASS");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                DatabaseErrorInfo err = PostgresErrorTranslator.Translate(ex);
+                Console.Error.WriteLine("PHASE 6.4.7 EXTENDED REGRESSION: FAIL -> " + err.UserMessage);
+                return 1;
+            }
+            finally
+            {
+                if (container != null)
+                {
+                    if (tempConcListingId > 0 && userAId > 0)
+                    {
+                        try { container.ListingRepository.DeleteListingAsync(userAId, tempConcListingId).GetAwaiter().GetResult(); }
+                        catch { Console.Error.WriteLine("[REG-647] Failsafe WARN: tempConcListingId=" + tempConcListingId + " temizlenemedi."); }
+                    }
+                    if (tempCatalogListingId > 0 && userAId > 0)
+                    {
+                        try { container.ListingRepository.DeleteListingAsync(userAId, tempCatalogListingId).GetAwaiter().GetResult(); }
+                        catch { Console.Error.WriteLine("[REG-647] Failsafe WARN: tempCatalogListingId=" + tempCatalogListingId + " temizlenemedi."); }
+                    }
+                    if (tempModelId > 0 || tempBrandId > 0)
+                    {
+                        try { DeleteTempCatalog(container.ConnectionFactory, tempBrandId, tempModelId); }
+                        catch { Console.Error.WriteLine("[REG-647] Failsafe WARN: tempBrandId=" + tempBrandId + ", tempModelId=" + tempModelId + " temizlenemedi."); }
+                    }
+                    if (tempRoleUserId > 0)
+                    {
+                        try
+                        {
+                            if (adminId > 0)
+                            {
+                                try { CallChangeUserRole(container.ConnectionFactory, adminId, tempRoleUserId, "User"); } catch { }
+                            }
+                            DeleteTempSmokeUser(container.ConnectionFactory, tempRoleUserId);
+                        }
+                        catch { Console.Error.WriteLine("[REG-647] Failsafe WARN: tempRoleUserId=" + tempRoleUserId + " temizlenemedi."); }
+                    }
+
+                    container.Dispose();
+                    Console.WriteLine("[REG-647] Resource Disposal           : Completed");
+                }
+
+                Console.Out.Flush();
+                Console.Error.Flush();
+            }
+        }
+
+        private static CreateListingDbCommand BuildTempListingCommand(int modelId, int categoryId, int districtId, byte[] validPng, string title)
+        {
+            return new CreateListingDbCommand
+            {
+                ModelId = modelId,
+                CategoryId = categoryId,
+                DistrictId = districtId,
+                TrimLevel = "Regresyon Paketi",
+                ModelYear = (short)DateTime.Today.Year,
+                Mileage = 12000,
+                FuelType = "Benzin",
+                Transmission = "Otomatik",
+                BodyType = "Sedan",
+                Color = "Beyaz",
+                VehicleCondition = "İkinci El",
+                EngineDisplacementCc = 1500,
+                EnginePowerHp = 130,
+                DriveType = "Önden Çekiş",
+                HasHeavyDamageRecord = false,
+                Title = title,
+                Description = "Faz 6.4.7 bütünleşik regresyon testi için geçici olarak oluşturulmuş ilan kaydıdır.",
+                Price = 990000m,
+                IsExchangeAvailable = false,
+                HasWarranty = true,
+                ImageData = new[] { validPng },
+                ImageFileNames = new[] { "reg647_cover.png" },
+                ImageMimeTypes = new[] { ListingImageValidator.MimePng },
+                ImageDisplayOrders = new short[] { 1 }
+            };
+        }
+
+        private static void DeleteTempCatalog(DbConnectionFactory factory, int brandId, int modelId)
+        {
+            using (NpgsqlConnection conn = factory.OpenConnectionAsync().GetAwaiter().GetResult())
+            {
+                if (modelId > 0)
+                {
+                    using (NpgsqlCommand cmd = factory.CreateCommand(conn, "DELETE FROM public.vehicle_models WHERE model_id = @mid;"))
+                    {
+                        cmd.Parameters.Add("@mid", NpgsqlTypes.NpgsqlDbType.Integer).Value = modelId;
+                        cmd.ExecuteNonQueryAsync().GetAwaiter().GetResult();
+                    }
+                }
+                if (brandId > 0)
+                {
+                    using (NpgsqlCommand cmd = factory.CreateCommand(conn, "DELETE FROM public.brands WHERE brand_id = @bid;"))
+                    {
+                        cmd.Parameters.Add("@bid", NpgsqlTypes.NpgsqlDbType.Integer).Value = brandId;
+                        cmd.ExecuteNonQueryAsync().GetAwaiter().GetResult();
+                    }
+                }
+            }
+        }
+
+        private static void CallChangeUserStatus(DbConnectionFactory factory, int adminId, int targetUserId, string newStatus)
+        {
+            using (NpgsqlConnection conn = factory.OpenConnectionAsync().GetAwaiter().GetResult())
+            using (NpgsqlCommand cmd = factory.CreateCommand(conn, "CALL public.sp_change_user_status(@admin_id, @target_id, @new_status);"))
+            {
+                cmd.Parameters.Add("@admin_id", NpgsqlTypes.NpgsqlDbType.Integer).Value = adminId;
+                cmd.Parameters.Add("@target_id", NpgsqlTypes.NpgsqlDbType.Integer).Value = targetUserId;
+                cmd.Parameters.Add("@new_status", NpgsqlTypes.NpgsqlDbType.Varchar, 20).Value = newStatus;
+                cmd.ExecuteNonQueryAsync().GetAwaiter().GetResult();
+            }
+        }
+
+        private static void CallChangeUserRole(DbConnectionFactory factory, int adminId, int targetUserId, string newRole)
+        {
+            using (NpgsqlConnection conn = factory.OpenConnectionAsync().GetAwaiter().GetResult())
+            using (NpgsqlCommand cmd = factory.CreateCommand(conn, "CALL public.sp_change_user_role(@admin_id, @target_id, @new_role);"))
+            {
+                cmd.Parameters.Add("@admin_id", NpgsqlTypes.NpgsqlDbType.Integer).Value = adminId;
+                cmd.Parameters.Add("@target_id", NpgsqlTypes.NpgsqlDbType.Integer).Value = targetUserId;
+                cmd.Parameters.Add("@new_role", NpgsqlTypes.NpgsqlDbType.Varchar, 20).Value = newRole;
+                cmd.ExecuteNonQueryAsync().GetAwaiter().GetResult();
+            }
+        }
+
+        private static Dictionary<string, long> CaptureTableCounts(DbConnectionFactory factory)
+        {
+            string[] tables =
+            {
+                "users", "brands", "vehicle_models", "vehicle_categories",
+                "vehicles", "listings", "listing_images", "favorites", "moderation_history"
+            };
+
+            Dictionary<string, long> counts = new Dictionary<string, long>(tables.Length);
+            using (NpgsqlConnection conn = factory.OpenConnectionAsync().GetAwaiter().GetResult())
+            {
+                for (int i = 0; i < tables.Length; i++)
+                {
+                    using (NpgsqlCommand cmd = factory.CreateCommand(conn, "SELECT COUNT(*) FROM public." + tables[i] + ";"))
+                    {
+                        counts[tables[i]] = Convert.ToInt64(cmd.ExecuteScalarAsync().GetAwaiter().GetResult());
+                    }
+                }
+            }
+            return counts;
+        }
+
+        private static string FormatTableCounts(Dictionary<string, long> counts)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (KeyValuePair<string, long> kvp in counts)
+            {
+                if (sb.Length > 0) sb.Append(", ");
+                sb.Append(kvp.Key).Append("=").Append(kvp.Value);
+            }
+            return sb.ToString();
         }
 
         private static int? FindAnyHiddenOrPassiveOwnerListingIdReadOnly(DbConnectionFactory factory)

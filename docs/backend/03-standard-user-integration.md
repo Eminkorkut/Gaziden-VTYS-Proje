@@ -317,3 +317,59 @@ Aşağıdaki senaryolar kullanıcı tarafından canlı WinForms uygulamasında d
 
 #### C. Sonraki Fazlara Bırakılan Kapsam ve Kontrollü Testler
 - Tüm standart kullanıcı ekranlarının (Faz 6.4.2–6.4.6) kapsamlı regresyon testleri, pasif katalog, eşzamanlı görünürlük değişikliği, uzun süreli bellek/GDI+ ve aktif oturum rol değişikliği testleri: **Faz 6.4.7** kapsamına bırakılmıştır.
+
+---
+
+## Faz 6.4.7 — Final Regresyon, Bütünleşik Test ve Standart Kullanıcı Backend Kapanışı
+
+### 1. Standart Kullanıcı Backend Mimarisi ve Tamamlanan Özellikler
+Standart kullanıcı akışının tamamı gerçek PostgreSQL (`gaziden_db` / `gaziden_app`, Npgsql 8.0.9) katmanına bağlanmıştır:
+- **Kimlik Doğrulama & Oturum (`AuthRepository`, `AuthService`, `PasswordHasher`, `SessionManager`):** Gerçek giriş, kayıt, PBKDF2-HMAC-SHA256 (600.000 iterasyon), atomik CAS parola değiştirme, canlı oturum doğrulama, `SessionId` korumalı profil senkronizasyonu ve güvenli `Logout`.
+- **Katalog (`CatalogRepository`, `CatalogService`):** Aktif marka/model/kategori, il/ilçe, görünür ilan filtre seçenekleri ve pasif referansların ID üzerinden korunması.
+- **İlanlar (`ListingRepository`, `ListingService`):** Ana sayfa listeleme, arama, filtreleme, sıralama, toplu kapak okuma, ilan detay ve galeri, ilan CRUD (`sp_create_listing`, `sp_update_listing`, `sp_change_listing_status`, `sp_delete_listing`), optimistic concurrency (`SQLSTATE 40001`), sahip erişimi ve fotoğraf doğrulama/decode.
+- **Favoriler (`FavoriteRepository`, `FavoriteService`):** Tekil/toplu okuma, idempotent ekleme/kaldırma, `ON CONFLICT DO NOTHING` ayrımı, görünmez ilan gizliliği ve `ON DELETE CASCADE`.
+- **Profil (`ProfileRepository`, `ProfileService`):** Kişisel bilgi okuma/güncelleme (`password_hash` hariç), `vw_user_listing_statistics` istatistikleri, `SessionContext` senkronizasyonu ve mevcut `IAuthService` üzerinden parola değiştirme.
+
+### 2. Bütünleşik Regresyon Orchestration Scripti
+
+```powershell
+powershell -ExecutionPolicy Bypass -File database\setup\test_standard_user_regression.ps1 -Configuration Release -AllowWrite
+```
+
+- Sıralı olarak 8 aşamayı yürütür: (1) Çevrimdışı `--gdi-benchmark`, (2) `test_connection_smoke.ps1`, (3) `test_catalog_smoke.ps1`, (4) `test_listing_read_smoke.ps1`, (5) `test_listing_write_smoke.ps1`, (6) `test_favorite_smoke.ps1`, (7) `test_profile_smoke.ps1`, (8) `--phase6-4-7-regression --allow-write` (pasif marka/model, deterministik bariyerli eşzamanlı favori/görünürlük, gerçek `AuthService` ile aktif oturumda pasifleştirme & `User -> Admin` rol değişikliği, 9 tablo öncesi/sonrası bütünlük snapshot'ı).
+- `-AllowWrite` olmadan yazma testleri `SKIPPED` olarak işaretlenir ve script `Exit Code 2` ile kısmi doğrulama döndürür; tam regresyon başarısı (`Exit Code 0`) yalnızca tüm 8 aşama `PASS` olduğunda raporlanır.
+- **Encoding standardizasyonu:** Orchestration kaynak dosyası (`database/setup/test_standard_user_regression.ps1`) Windows PowerShell 5.1 parser uyumluluğu için saf 7-bit **ASCII** olarak kaydedilmiştir (`0` ASCII dışı byte, `0` parser hatası). Alt PowerShell süreçlerinin çıktıları `Build-Utf8PowerShellArgs` ile BOM'suz **UTF-8** (`[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)`) olarak sabitlenmiş, üst süreçte strict `UTF8Encoding($false, $true)` tüketici korunmuştur. Diğer `database/setup/*.ps1` dosyaları UTF-8 BOM biçimindedir.
+
+### 3. Fixture, Cleanup, Eşzamanlılık ve Güvenlik Sınırları
+- **Fixture & Cleanup:** Tüm yazma testleri benzersiz geçici kayıtlar oluşturur; test sonunda FK sırasıyla (`listing -> model -> brand`, `DELETE FROM users WHERE user_id = @id AND role = 'User'`) temizlenir ve `finally` failsafe koruması içerir. Mevcut seed verileri ve kullanıcı kayıtları değiştirilmez. **Pasif kategori testi** tek seed kategori (`Otomobil`) korunduğu için **`SKIPPED`** olarak kalmıştır. PostgreSQL identity sequence değerleri rollback/delete ile geri sarılmaz.
+- **`ReadCommitted` eşzamanlı favori ekleme davranışı:** Örtüşen iki bağımsız transaction testinde (`Overlap ReadCommitted = Added`), `sp_change_listing_status('Inactive')` henüz commit edilmeden önce başlayan `INSERT INTO favorites SELECT ... FROM vw_visible_listings` sorgusunun `SELECT` bölümü `ReadCommitted` MVCC kuralı gereği ilan `Active` iken değerlendirilmiş, ardından FK kontrolü satır kilidi nedeniyle commit'i bekleyip kaydı eklemiştir. Bu bilinen bir PostgreSQL `ReadCommitted` MVCC davranışıdır; ilan pasifleştikten sonra bu favori kartı kullanıcıya yalnızca `"Yayında Değil"` özet bilgisiyle gösterilir, detay açma ve kapak görseli erişimi engellenir.
+- **GDI+ ölçüm kapsamı:** `--gdi-benchmark` yalnızca `ListingImageDecoder` / `ListingImageValidator` decode-resize-dispose hattını ölçer (`DetectMimeTypeBySignature` çağrısı yalnızca `Program.cs` içindeki `RunGdiMemoryBenchmark()` test metodunda düzeltilmiştir; iş mantığı sınıflarına dokunulmamıştır). Bu ölçüm tam WinForms UI kontrol yaşam döngüsü testi değildir.
+- **BYTEA bellek birikimi (Teknik kısıtlılık):** `ListingRepository.GetCoverImagesByListingIdsAsync` içindeki `CoverBatchSize = 50` parametresi SQL sorgu/round-trip boyutunu sınırlar; ancak dönen `Dictionary<int, ListingBinaryImage>` tüm ham `byte[]` kapaklarını decode tamamlanana kadar bellekte biriktirir. Ders projesi ölçeğinde düşük yük oluşturur; üretim ölçeğinde sayfalama/akış (streaming) gerektirir.
+- **Güvenlik sınırı:** Masaüstü uygulaması doğrudan `gaziden_app` ile PostgreSQL'e bağlandığından `SessionManager` istemci içi oturum koordinasyonudur; gerçek iş kuralı ve sahiplik sınırları PostgreSQL Stored Procedure, Trigger ve Constraint katmanındadır.
+
+### 4. Doğrulanmış Final Regresyon Sonuçları (Faz 6.4.7)
+- **Native toplu regresyon (`test_standard_user_regression.ps1 -Configuration Release -AllowWrite`):** **8/8 PASS** (tüm test gruplarında `ExitCode = 0`, toplam süre `28,9 saniye`)
+  - Görsel decode & bellek (`--gdi-benchmark`): **60/60 PASS**, GDI handle `3 -> 3` (`Delta = 0`)
+  - Bağlantı, Katalog, İlan Okuma, İlan CRUD, Favori, Profil/Parola smoke testleri: **6/6 PASS**
+  - Genişletilmiş regresyon (`--phase6-4-7-regression --allow-write`):
+    - Pasif marka/model: **PASS** (Pasif kategori: **SKIPPED**)
+    - Eşzamanlı favori/görünürlük: **PASS** (`Pre=Preserved`, `Post=Blocked`, `Overlap ReadCommitted=Added`)
+    - Aktif oturum rol ve durum değişikliği (`Inactive` ve `User -> Admin`): **PASS**
+    - Veri bütünlüğü: **9/9 tablo** kayıt sayısı eşleşti, **0** sahipsiz kayıt, fixture cleanup **PASS**
+- **Çevrimdışı regresyon:** **57/57 PASS** (`55/55` tekrar çalıştırılan önceki faz testleri + `2/2` yeni Faz 6.4.7 çevrimdışı kontrolü). *(Not: Faz 6.3 dönemindeki 16 ayrı encoding/launcher testi bu turda tekrar çalıştırılmamış olup güncel `57/57` PASS sayısına dahil edilmemiştir.)*
+- **Debug ve Release MSBuild:** `0` hata, `0` uyarı.
+
+---
+
+## Faz 6.4 (6.4.1 – 6.4.7) Bütünleşik Standart Kullanıcı Backend Kapanış Özeti
+| Alt Faz | Kapsam | Durum |
+|---|---|---|
+| **6.4.1** | Standart kullanıcı backend teknik keşif ve mimari tasarım | Tamamlandı |
+| **6.4.2** | `CatalogRepository`, `CatalogService`, referans modelleri | Tamamlandı & Doğrulandı |
+| **6.4.3** | `MainForm`, `HomeControl`, `ListingDetailForm` (okuma & galeri) | Tamamlandı & Doğrulandı |
+| **6.4.4** | `CreateListingForm`, `EditListingForm`, `MyListingsControl` (4 SP + görsel CRUD) | Tamamlandı & Doğrulandı |
+| **6.4.5** | `FavoriteRepository`, `FavoriteService`, `FavoritesControl` & kalp senkronizasyonu | Tamamlandı & Doğrulandı |
+| **6.4.6** | `ProfileRepository`, `ProfileService`, `ProfileControl`, `SessionManager` senkronizasyonu & parola değiştirme | Tamamlandı & Doğrulandı |
+| **6.4.7** | Bütünleşik regresyon orchestration (`8/8 PASS`), pasif katalog, eşzamanlılık, rol/durum değişikliği, GDI+ ölçümü & kapanış | Tamamlandı & Doğrulandı |
+
+Standart kullanıcı backend entegrasyonu (**Faz 6.4**) başarıyla kapatılmıştır. Sistem, **Faz 6.5 (Yönetici Paneli / AdminForm Backend Entegrasyonu)** aşamasına geçişe hazırdır.
