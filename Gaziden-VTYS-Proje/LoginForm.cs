@@ -269,7 +269,18 @@ namespace Gaziden_VTYS_Proje
                 return;
             }
 
-            ShowAuthenticatedTransitionNotice(result);
+            if (result.TargetRoute == AuthTargetRoute.AdminWorkspace)
+            {
+                OpenAuthenticatedAdminForm();
+                return;
+            }
+
+            if (_serviceContainer != null && _serviceContainer.AuthService != null)
+            {
+                _serviceContainer.AuthService.Logout();
+            }
+
+            ShowValidationMessage("Desteklenmeyen hedef ekran yönlendirmesi.", isError: true);
         }
 
         private void OpenAuthenticatedMainForm()
@@ -339,37 +350,71 @@ namespace Gaziden_VTYS_Proje
             }
         }
 
-        private void ShowAuthenticatedTransitionNotice(LoginResult result)
+        private void OpenAuthenticatedAdminForm()
         {
-            SessionContext session = result.Session;
-            string roleText = session.Role == UserRole.Admin
-                ? "Yönetici (Admin)"
-                : "Standart Kullanıcı (User)";
+            bool reopenLogin = false;
+            bool invalidated = false;
 
-            string routeText = result.TargetRoute == AuthTargetRoute.AdminWorkspace
-                ? "AdminForm (Yönetici Paneli)"
-                : "MainForm (Kullanıcı Paneli)";
-
-            MessageBox.Show(
-                this,
-                "PostgreSQL kimlik doğrulaması başarıyla tamamlandı.\n\n" +
-                "Kullanıcı  : " + session.FullName + "\n" +
-                "E-posta    : " + session.Email + "\n" +
-                "Rol        : " + roleText + "\n" +
-                "Hedef Ekran: " + routeText + "\n\n" +
-                "Not: MainForm ve AdminForm ekranlarının gerçek PostgreSQL veri erişim katmanına bağlanması Faz 6.4 ve Faz 6.5 kapsamında gerçekleştirilecektir. Gerçek oturum ile bellek içi önizleme verileri güvenlik ve veri tutarlılığı gereği karıştırılmamaktadır.\n\n" +
-                "Tamam butonuna bastığınızda aktif oturum güvenli şekilde sonlandırılacaktır.",
-                "Gaziden — Oturum Doğrulandı",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
-
-            if (_serviceContainer != null && _serviceContainer.AuthService != null)
+            try
             {
-                _serviceContainer.AuthService.Logout();
+                Hide();
+
+                using (AdminForm adminForm = new AdminForm(_serviceContainer))
+                {
+                    adminForm.ShowDialog();
+                    reopenLogin = adminForm.ClosedByLogout || adminForm.ClosedBySessionInvalidation;
+                    invalidated = adminForm.ClosedBySessionInvalidation;
+                }
+            }
+            catch (Exception ex)
+            {
+                reopenLogin = true;
+                if (_serviceContainer != null && _serviceContainer.AuthService != null)
+                {
+                    _serviceContainer.AuthService.Logout();
+                }
+
+                if (!IsDisposed)
+                {
+                    Show();
+                    Activate();
+                    MessageBox.Show(
+                        this,
+                        "Yönetim paneli açılırken bir hata oluştu.\n\n" + ex.Message,
+                        "Gaziden — Hata",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                }
+            }
+            finally
+            {
+                if (_serviceContainer != null && _serviceContainer.AuthService != null)
+                {
+                    _serviceContainer.AuthService.Logout();
+                }
             }
 
-            ShowValidationMessage("Oturum güvenli şekilde sonlandırıldı.", isError: false);
-            txtPassword.Focus();
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            if (reopenLogin)
+            {
+                txtPassword.Clear();
+                Show();
+                Activate();
+                ShowValidationMessage(
+                    invalidated
+                        ? "Yönetici oturumunuz geçersiz hale geldi. Lütfen tekrar giriş yapın."
+                        : "Yönetici oturumunuz güvenli şekilde sonlandırıldı.",
+                    isError: invalidated);
+                txtPassword.Focus();
+            }
+            else
+            {
+                Close();
+            }
         }
 
         private void SetBusyState(bool busy)

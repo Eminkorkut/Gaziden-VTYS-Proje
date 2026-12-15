@@ -28,6 +28,7 @@ namespace Gaziden_VTYS_Proje
         private const string FavoriteSmokeTestArgument = "--favorite-smoke-test";
         private const string ProfileSmokeTestArgument = "--profile-smoke-test";
         private const string Phase647RegressionArgument = "--phase6-4-7-regression";
+        private const string AdminDashboardSmokeTestArgument = "--admin-dashboard-smoke-test";
         private const string GdiBenchmarkArgument = "--gdi-benchmark";
         private const string AllowWriteArgument = "--allow-write";
 
@@ -99,6 +100,12 @@ namespace Gaziden_VTYS_Proje
                 ConfigureCliUtf8Streams();
                 bool allowWrite = HasArgument(args, AllowWriteArgument);
                 return RunPhase647ExtendedRegression(allowWrite);
+            }
+
+            if (HasArgument(args, AdminDashboardSmokeTestArgument))
+            {
+                ConfigureCliUtf8Streams();
+                return RunAdminDashboardSmokeTest();
             }
 
             if (HasArgument(args, ProvisionSeedPasswordArgument))
@@ -2426,6 +2433,196 @@ namespace Gaziden_VTYS_Proje
                 sb.Append(kvp.Key).Append("=").Append(kvp.Value);
             }
             return sb.ToString();
+        }
+
+        private static int RunAdminDashboardSmokeTest()
+        {
+            AppServiceContainer container = null;
+            try
+            {
+                container = AppServiceContainer.CreateFromEnvironment();
+                DbSmokeTestResult baseCheck = container.ConnectionFactory.RunSmokeTestAsync().GetAwaiter().GetResult();
+                if (!string.Equals(baseCheck.DatabaseName, "gaziden_db", StringComparison.Ordinal) ||
+                    !string.Equals(baseCheck.CurrentUser, "gaziden_app", StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("ADMIN DASHBOARD SMOKE TEST: FAIL -> Beklenen veritabanı/rol (gaziden_db / gaziden_app) eşleşmiyor.");
+                    return 1;
+                }
+
+                Console.WriteLine("[ADMIN-DASH] Database / Role            : " + baseCheck.DatabaseName + " / " + baseCheck.CurrentUser);
+
+                int activeAdminId = 0;
+                int activeStandardUserId = 0;
+                long indepUsers = 0, indepListings = 0, indepActive = 0, indepInactive = 0, indepSold = 0, indepFavs = 0, indepVisible = 0;
+
+                using (NpgsqlConnection conn = container.ConnectionFactory.OpenConnectionAsync().GetAwaiter().GetResult())
+                {
+                    using (NpgsqlCommand aCmd = container.ConnectionFactory.CreateCommand(
+                        conn, "SELECT user_id FROM public.users WHERE role = 'Admin' AND status = 'Active' ORDER BY user_id ASC LIMIT 1;"))
+                    {
+                        object o = aCmd.ExecuteScalarAsync().GetAwaiter().GetResult();
+                        if (o != null && o != DBNull.Value) activeAdminId = Convert.ToInt32(o);
+                    }
+
+                    using (NpgsqlCommand uCmd = container.ConnectionFactory.CreateCommand(
+                        conn, "SELECT user_id FROM public.users WHERE role = 'User' AND status = 'Active' ORDER BY user_id ASC LIMIT 1;"))
+                    {
+                        object o = uCmd.ExecuteScalarAsync().GetAwaiter().GetResult();
+                        if (o != null && o != DBNull.Value) activeStandardUserId = Convert.ToInt32(o);
+                    }
+
+                    const string indepSql = @"
+                        SELECT
+                            (SELECT COUNT(*)::BIGINT FROM public.users),
+                            (SELECT COUNT(*)::BIGINT FROM public.listings),
+                            (SELECT COUNT(*)::BIGINT FROM public.listings WHERE status = 'Active'),
+                            (SELECT COUNT(*)::BIGINT FROM public.listings WHERE status = 'Inactive'),
+                            (SELECT COUNT(*)::BIGINT FROM public.listings WHERE status = 'Sold'),
+                            (SELECT COUNT(*)::BIGINT FROM public.favorites),
+                            (SELECT COUNT(*)::BIGINT FROM public.vw_visible_listings);";
+                    using (NpgsqlCommand cCmd = container.ConnectionFactory.CreateCommand(conn, indepSql))
+                    using (NpgsqlDataReader r = cCmd.ExecuteReaderAsync().GetAwaiter().GetResult())
+                    {
+                        if (r.Read())
+                        {
+                            indepUsers = r.GetInt64(0);
+                            indepListings = r.GetInt64(1);
+                            indepActive = r.GetInt64(2);
+                            indepInactive = r.GetInt64(3);
+                            indepSold = r.GetInt64(4);
+                            indepFavs = r.GetInt64(5);
+                            indepVisible = r.GetInt64(6);
+                        }
+                    }
+                }
+
+                if (activeAdminId <= 0)
+                {
+                    Console.Error.WriteLine("ADMIN DASHBOARD SMOKE TEST: FAIL -> Aktif Admin kaydı bulunamadı.");
+                    return 1;
+                }
+
+                // 1-5. Repository seviyesi salt okunur canlı veri doğrulaması
+                AdminDashboardData data = container.AdminDashboardRepository
+                    .GetDashboardDataAsync(activeAdminId)
+                    .GetAwaiter()
+                    .GetResult();
+
+                if (data.TotalUsers != indepUsers ||
+                    data.TotalListings != indepListings ||
+                    data.ActiveListings != indepActive ||
+                    data.InactiveListings != indepInactive ||
+                    data.SoldListings != indepSold ||
+                    data.TotalFavorites != indepFavs ||
+                    data.VisibleListings != indepVisible)
+                {
+                    Console.Error.WriteLine("ADMIN DASHBOARD SMOKE TEST: FAIL -> Dashboard sayaçları bağımsız SQL sonuçlarıyla eşleşmedi.");
+                    return 1;
+                }
+
+                if (data.ActiveListings + data.InactiveListings + data.SoldListings != data.TotalListings ||
+                    data.VisibleListings > data.ActiveListings)
+                {
+                    Console.Error.WriteLine("ADMIN DASHBOARD SMOKE TEST: FAIL -> ActiveListings / VisibleListings semantik tutarlılığı başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[ADMIN-DASH] 1-2. Counters & Semantics  : PASS (Users=" + data.TotalUsers + ", Listings=" + data.TotalListings + ", Active=" + data.ActiveListings + ", Visible=" + data.VisibleListings + ", Favs=" + data.TotalFavorites + ")");
+
+                if (data.TopActiveBrands.Count > 5)
+                {
+                    Console.Error.WriteLine("ADMIN DASHBOARD SMOKE TEST: FAIL -> TopActiveBrands 5 kayıttan fazla döndü.");
+                    return 1;
+                }
+                for (int i = 1; i < data.TopActiveBrands.Count; i++)
+                {
+                    if (data.TopActiveBrands[i].ActiveListingCount > data.TopActiveBrands[i - 1].ActiveListingCount)
+                    {
+                        Console.Error.WriteLine("ADMIN DASHBOARD SMOKE TEST: FAIL -> TopActiveBrands azalan sırada değil.");
+                        return 1;
+                    }
+                }
+                Console.WriteLine("[ADMIN-DASH] 3. Top-5 Active Brands     : PASS (Count=" + data.TopActiveBrands.Count + ")");
+
+                if (data.RecentListings.Count > 5)
+                {
+                    Console.Error.WriteLine("ADMIN DASHBOARD SMOKE TEST: FAIL -> RecentListings 5 kayıttan fazla döndü.");
+                    return 1;
+                }
+                for (int i = 1; i < data.RecentListings.Count; i++)
+                {
+                    if (data.RecentListings[i].CreatedAt > data.RecentListings[i - 1].CreatedAt)
+                    {
+                        Console.Error.WriteLine("ADMIN DASHBOARD SMOKE TEST: FAIL -> RecentListings created_at DESC sırada değil.");
+                        return 1;
+                    }
+                }
+                Console.WriteLine("[ADMIN-DASH] 4. Recent 5 Listings       : PASS (Count=" + data.RecentListings.Count + ")");
+
+                if (data.RecentUsers.Count > 5)
+                {
+                    Console.Error.WriteLine("ADMIN DASHBOARD SMOKE TEST: FAIL -> RecentUsers 5 kayıttan fazla döndü.");
+                    return 1;
+                }
+                for (int i = 1; i < data.RecentUsers.Count; i++)
+                {
+                    if (data.RecentUsers[i].CreatedAt > data.RecentUsers[i - 1].CreatedAt)
+                    {
+                        Console.Error.WriteLine("ADMIN DASHBOARD SMOKE TEST: FAIL -> RecentUsers created_at DESC sırada değil.");
+                        return 1;
+                    }
+                }
+                Console.WriteLine("[ADMIN-DASH] 5. Recent 5 Users          : PASS (Count=" + data.RecentUsers.Count + ", password_hash yok)");
+
+                // 6a. Repository seviyesinde fn_assert_active_admin ile standart kullanıcı reddi (42501)
+                if (activeStandardUserId > 0)
+                {
+                    bool dbRejectedNonAdmin = false;
+                    try
+                    {
+                        container.AdminDashboardRepository.GetDashboardDataAsync(activeStandardUserId).GetAwaiter().GetResult();
+                    }
+                    catch (PostgresException pgEx)
+                    {
+                        dbRejectedNonAdmin = pgEx.SqlState == "42501";
+                    }
+
+                    if (!dbRejectedNonAdmin)
+                    {
+                        Console.Error.WriteLine("ADMIN DASHBOARD SMOKE TEST: FAIL -> Repository fn_assert_active_admin standart kullanıcıyı 42501 ile reddetmedi.");
+                        return 1;
+                    }
+                    Console.WriteLine("[ADMIN-DASH] 6a. DB fn_assert_active_admin: PASS (Standart User -> 42501)");
+                }
+
+                // 6b. Service seviyesinde oturumsuz erişim reddi (gerçek login değildir; servis guard testi)
+                AdminDashboardReadResult unauthRes = container.AdminDashboardService.GetDashboardDataAsync().GetAwaiter().GetResult();
+                if (unauthRes == null || unauthRes.IsSuccess || !unauthRes.SessionInvalidated || !unauthRes.AccessDenied)
+                {
+                    Console.Error.WriteLine("ADMIN DASHBOARD SMOKE TEST: FAIL -> Service oturumsuz erişimi reddetmedi.");
+                    return 1;
+                }
+                Console.WriteLine("[ADMIN-DASH] 6b. Service Unauth Guard   : PASS (SessionInvalidated=True, AccessDenied=True)");
+
+                Console.WriteLine("ADMIN DASHBOARD SMOKE TEST: PASS");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                DatabaseErrorInfo err = PostgresErrorTranslator.Translate(ex);
+                Console.Error.WriteLine("ADMIN DASHBOARD SMOKE TEST: FAIL -> " + err.UserMessage);
+                return 1;
+            }
+            finally
+            {
+                if (container != null)
+                {
+                    container.Dispose();
+                    Console.WriteLine("[ADMIN-DASH] 7. Resource Disposal       : Completed");
+                }
+
+                Console.Out.Flush();
+                Console.Error.Flush();
+            }
         }
 
         private static int? FindAnyHiddenOrPassiveOwnerListingIdReadOnly(DbConnectionFactory factory)

@@ -1,0 +1,62 @@
+# Gaziden — Faz 6.5: Yönetici Paneli (Admin) PostgreSQL Entegrasyonu
+
+## 1. Mimari Genel Bakış (Faz 6.5.1 Keşif Kararları)
+- Mevcut tek `NpgsqlDataSource` (`AppServiceContainer.ConnectionFactory`) tüm yönetici repository ve servisleriyle paylaşılır; yeni bağlantı havuzu oluşturulmaz.
+- Yönetici servisleri standart kullanıcı servislerinden (`ListingService`, `CatalogService`, `FavoriteService`, `ProfileService`) kesin olarak ayrıştırılır.
+- Tüm yönetici ekranları kademeli olarak PostgreSQL'e bağlanır: **6.5.2** (AdminForm & Dashboard), **6.5.3** (Kullanıcı Yönetimi), **6.5.4** (İlan Yönetimi & Moderasyon), **6.5.5** (Taşıt Kataloğu), **6.5.6** (15 PostgreSQL Rapor Fonksiyonu), **6.5.7** (Toplu Regresyon ve Kapanış).
+- **Güvenlik Sınırı (`gaziden_app`):** Masaüstü uygulaması ortak `gaziden_app` rolüyle PostgreSQL'e bağlandığından bu rol per-user RLS sağlamaz; yalnızca DDL/superuser yetkilerini sınırlar. Gerçek yönetici yetkilendirme ve iş kuralı sınırları `fn_assert_active_admin`, PostgreSQL Stored Procedure'leri, Trigger'lar ve Constraint'ler ile sağlanır; istemci tarafındaki `SessionManager.RequireAdminSession()` ve canlı `ValidateCurrentSessionAsync()` katmanı oturum koordinasyonunu yürütür.
+
+---
+
+## Faz 6.5.2 — AdminForm ve Dashboard PostgreSQL Entegrasyonu
+
+### 1. Gerçek Admin Authentication Routing
+- `LoginForm` üzerinde `AuthTargetRoute.AdminWorkspace` sonucu artık geçici geçiş bildirimi yerine `OpenAuthenticatedAdminForm()` ile gerçek `AdminForm(AppServiceContainer)` ekranını açar.
+- `AdminForm` kapandığında `ClosedByLogout` veya `ClosedBySessionInvalidation` bayraklarına göre oturum güvenli şekilde sonlandırılır (`AuthService.Logout()`) ve `LoginForm`'a dönülür; `AppServiceContainer` yaşam döngüsü `Program.cs` tarafından yönetilmeye devam eder (form kapanışında dispose edilmez).
+
+### 2. Dashboard Veri Kaynakları ve Semantik
+- **`Data/Postgres/AdminDashboardRepository.cs` (`GetDashboardDataAsync`):** Tek `NpgsqlConnection` ve `IsolationLevel.RepeatableRead` transaction snapshot'ı içinde:
+  1. `fn_assert_active_admin(@admin_user_id)` ile DB düzeyinde aktif Admin doğrulaması (verilmişse).
+  2. **Sayaçlar (`BIGINT` -> `long`):** `TotalUsers`, `TotalListings`, `ActiveListings` (`status = 'Active'`), `InactiveListings`, `SoldListings`, `TotalFavorites`, `VisibleListings` (`vw_visible_listings`). `ActiveListings` ile `VisibleListings` semantik olarak ayrı tutulur.
+  3. **Top-5 Aktif Marka:** `listings -> vehicles -> vehicle_models -> brands` (`WHERE l.status = 'Active'`, fan-out yok, `active_count DESC, b.name ASC, b.brand_id ASC LIMIT 5`).
+  4. **Son 5 İlan:** `public.vw_listing_details` (`created_at DESC, listing_id DESC LIMIT 5`, N+1 ve `BYTEA` yok).
+  5. **Son 5 Kullanıcı:** `public.users` (`created_at DESC, user_id DESC LIMIT 5`, `password_hash` kesinlikle SELECT edilmez).
+- **`Services/AdminDashboardService.cs`:** `RequireAdminSession()` + canlı `ValidateCurrentSessionAsync()` (`Status == Active && Role == Admin`) + `SessionId` kontrolü + `fn_assert_active_admin` + `PostgresErrorTranslator`.
+
+### 3. Production ve Mock Ayrımı ile Geçici Navigasyon Koruması
+- `AdminForm(AppServiceContainer)` production modunda `PreviewAppContext` oluşturmaz, önizleme rozetlerini gizler ve `SessionChanged` olayına abone olur.
+- Faz 6.5.2 kapsamında yalnızca **Dashboard** PostgreSQL'e bağlıdır. Henüz entegre edilmemiş `Kullanıcı Yönetimi` (6.5.3), `İlan Yönetimi` (6.5.4), `Taşıt Kataloğu` (6.5.5) ve `Raporlar` (6.5.6) menüleri (ve Dashboard hızlı erişim butonları) production modunda Mock veri açmaz; kontrollü bilgilendirme gösterir.
+- Mock/Designer `AdminForm()` ve `AdminForm(PreviewAppContext, SessionContext)` ile `AdminDashboardControl.SetContext(PreviewAppContext)` sözleşmeleri korunmuştur.
+
+### 4. Salt Okunur Native Smoke Testi
+
+```powershell
+powershell -ExecutionPolicy Bypass -File database\setup\test_admin_dashboard_smoke.ps1 -Configuration Release
+```
+
+- Tamamen salt okunurdur (`-AllowWrite` gerektirmez, fixture oluşturmaz).
+- PowerShell başlatıcısı saf 7-bit ASCII olarak kaydedilmiştir; alt süreç çıktıları strict UTF-8 sözleşmesiyle okunur.
+
+### 5. Doğrulama Sonuçları (Faz 6.5.2)
+
+#### A. Doğrulanmış Native ve Otomatik Test Sonuçları
+- **`test_admin_dashboard_smoke.ps1 -Configuration Release`:** **PASS** (`Process Exit Code: 0`, salt okunur)
+  - Canlı veri doğrulaması: `Toplam kullanıcı = 19`, `Toplam ilan = 17`, `Aktif ilan = 15`, `Görünür ilan = 13`, `Toplam favori = 7` (bağımsız SQL sonuçlarıyla birebir eşleşti; `ActiveListings` ve `VisibleListings` semantiği doğrulandı)
+  - Top-5 aktif marka sıralaması: **PASS**
+  - Son 5 ilan ve son 5 kullanıcı (`password_hash` olmadan): **PASS**
+  - PostgreSQL `fn_assert_active_admin` yetki kontrolü (standart `User` -> `SQLSTATE 42501`): **PASS**
+  - Oturumsuz servis erişimi reddi: **PASS**
+  - `Resource Disposal`: **Completed**
+- **Hedefli çevrimdışı testler:** **7/7 PASS**
+- **Debug ve Release MSBuild:** `0` hata, `0` uyarı
+
+#### B. Kullanıcı Tarafından Onaylanan Manuel WinForms Testleri
+Aşağıdaki senaryolar kullanıcı tarafından canlı WinForms uygulamasında doğrulanmış ve onaylanmıştır:
+- Gerçek Admin hesabıyla giriş ve `AdminForm` açılışı.
+- Dashboard istatistik kartları, donut/bar grafikleri ve son 5 ilan/kullanıcı tabloları.
+- Henüz entegre edilmemiş menülerin (`Kullanıcı Yönetimi`, `İlan Yönetimi`, `Taşıt Kataloğu`, `Raporlar`) Mock veri göstermemesi.
+- `Logout` ile `LoginForm`'a güvenli dönüş.
+
+#### C. Sonraki Fazlara Bırakılan Kapsam
+- `Kullanıcı Yönetimi` (6.5.3), `İlan Yönetimi & Moderasyon` (6.5.4), `Taşıt Kataloğu` (6.5.5) ve `15 Rapor Fonksiyonu` (6.5.6) PostgreSQL entegrasyonları.
+- Aktif Admin hesabının çalışma sırasında pasifleştirilmesi ve rolünün `User`'a düşürülmesi senaryolarının canlı doğrulaması ile kapsamlı Admin regresyon testleri: **Faz 6.5.7** kapsamına bırakılmıştır.

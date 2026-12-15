@@ -148,6 +148,7 @@
     <Compile Include="Models\UserStatus.cs" />
     <Compile Include="Models\SessionContext.cs" />
     <Compile Include="Models\AdminDashboardStatistics.cs" />
+    <Compile Include="Models\AdminDashboardModels.cs" />
     <Compile Include="Models\VehicleBrandModel.cs" />
     <Compile Include="Models\VehicleModelEntry.cs" />
     <Compile Include="Models\CatalogReferenceModels.cs" />
@@ -165,12 +166,14 @@
     <Compile Include="Data\Postgres\ListingRepository.cs" />
     <Compile Include="Data\Postgres\FavoriteRepository.cs" />
     <Compile Include="Data\Postgres\ProfileRepository.cs" />
+    <Compile Include="Data\Postgres\AdminDashboardRepository.cs" />
     <Compile Include="Services\IAuthService.cs" />
     <Compile Include="Services\AuthService.cs" />
     <Compile Include="Services\CatalogService.cs" />
     <Compile Include="Services\ListingService.cs" />
     <Compile Include="Services\FavoriteService.cs" />
     <Compile Include="Services\ProfileService.cs" />
+    <Compile Include="Services\AdminDashboardService.cs" />
     <Compile Include="Services\AppServiceContainer.cs" />
     <Compile Include="Services\Reports\IReportService.cs" />
     <Compile Include="Services\Reports\InMemoryReportService.cs" />
