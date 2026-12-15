@@ -65,6 +65,43 @@ namespace Gaziden_VTYS_Proje.Models
             AuthenticatedAtUtc = DateTime.UtcNow;
         }
 
+        private SessionContext(
+            Guid sessionId,
+            int userId,
+            string firstName,
+            string lastName,
+            string email,
+            UserRole role,
+            bool isPreviewSession,
+            DateTime authenticatedAtUtc)
+        {
+            SessionId = sessionId;
+            UserId = userId;
+            FirstName = firstName ?? string.Empty;
+            LastName = lastName ?? string.Empty;
+            Email = email ?? string.Empty;
+            Role = role;
+            IsPreviewSession = isPreviewSession;
+            AuthenticatedAtUtc = authenticatedAtUtc;
+        }
+
+        /// <summary>
+        /// SessionId, UserId, Role ve AuthenticatedAtUtc değerlerini koruyarak yalnızca
+        /// değiştirilebilir profil alanları güncellenmiş yeni bir immutable SessionContext döndürür.
+        /// </summary>
+        public SessionContext WithUpdatedProfile(string firstName, string lastName, string email)
+        {
+            return new SessionContext(
+                SessionId,
+                UserId,
+                firstName,
+                lastName,
+                email,
+                Role,
+                IsPreviewSession,
+                AuthenticatedAtUtc);
+        }
+
         public static SessionContext CreateAuthenticatedSession(
             int userId,
             string firstName,

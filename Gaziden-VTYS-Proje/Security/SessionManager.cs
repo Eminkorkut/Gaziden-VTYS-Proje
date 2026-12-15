@@ -67,6 +67,40 @@ namespace Gaziden_VTYS_Proje.Security
             return session;
         }
 
+        /// <summary>
+        /// Yalnızca beklenen SessionId hâlâ aktifse oturumun profil alanlarını (ad, soyad, e-posta)
+        /// immutable yeni bir SessionContext ile günceller ve SessionChanged olayını yayınlar.
+        /// Eski bir asenkron işlemin farklı bir kullanıcı oturumunu etkilemesini engeller.
+        /// </summary>
+        public SessionContext RefreshCurrentSessionProfile(
+            Guid expectedSessionId,
+            string firstName,
+            string lastName,
+            string email)
+        {
+            if (expectedSessionId == Guid.Empty)
+            {
+                return null;
+            }
+
+            SessionContext updated = null;
+            lock (_syncRoot)
+            {
+                if (_currentSession == null ||
+                    !_currentSession.IsAuthenticated ||
+                    _currentSession.SessionId != expectedSessionId)
+                {
+                    return null;
+                }
+
+                updated = _currentSession.WithUpdatedProfile(firstName, lastName, email);
+                _currentSession = updated;
+            }
+
+            RaiseSessionChanged(updated);
+            return updated;
+        }
+
         public void EndSession()
         {
             bool hadSession;

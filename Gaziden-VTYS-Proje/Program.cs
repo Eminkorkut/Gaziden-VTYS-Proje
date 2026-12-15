@@ -22,6 +22,7 @@ namespace Gaziden_VTYS_Proje
         private const string ListingReadSmokeTestArgument = "--listing-read-smoke-test";
         private const string ListingWriteSmokeTestArgument = "--listing-write-smoke-test";
         private const string FavoriteSmokeTestArgument = "--favorite-smoke-test";
+        private const string ProfileSmokeTestArgument = "--profile-smoke-test";
         private const string AllowWriteArgument = "--allow-write";
         private const string ProvisionSeedPasswordArgument = "--provision-seed-password";
         private const string DiagnosticArgument = "--diagnostic";
@@ -68,6 +69,13 @@ namespace Gaziden_VTYS_Proje
                 ConfigureCliUtf8Streams();
                 bool allowWrite = HasArgument(args, AllowWriteArgument);
                 return RunFavoriteSmokeTest(allowWrite);
+            }
+
+            if (HasArgument(args, ProfileSmokeTestArgument))
+            {
+                ConfigureCliUtf8Streams();
+                bool allowWrite = HasArgument(args, AllowWriteArgument);
+                return RunProfileSmokeTest(allowWrite);
             }
 
             if (HasArgument(args, ProvisionSeedPasswordArgument))
@@ -1426,6 +1434,314 @@ namespace Gaziden_VTYS_Proje
 
                 Console.Out.Flush();
                 Console.Error.Flush();
+            }
+        }
+
+        private static int RunProfileSmokeTest(bool allowWrite)
+        {
+            if (!allowWrite)
+            {
+                Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> Yazma testi varsayılan olarak kapalıdır. Kontrollü geçici kullanıcı fixture'ı ile çalıştırmak için --allow-write argümanını verin.");
+                Console.Error.Flush();
+                return 1;
+            }
+
+            AppServiceContainer container = null;
+            int tempUserId = 0;
+
+            try
+            {
+                container = AppServiceContainer.CreateFromEnvironment();
+                DbSmokeTestResult baseCheck = container.ConnectionFactory.RunSmokeTestAsync().GetAwaiter().GetResult();
+                if (!string.Equals(baseCheck.DatabaseName, "gaziden_db", StringComparison.Ordinal) ||
+                    !string.Equals(baseCheck.CurrentUser, "gaziden_app", StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> Beklenen veritabanı/rol (gaziden_db / gaziden_app) eşleşmiyor.");
+                    return 1;
+                }
+
+                Console.WriteLine("[PROFILE-SMOKE] Database / Role         : " + baseCheck.DatabaseName + " / " + baseCheck.CurrentUser);
+
+                string token = Guid.NewGuid().ToString("N").Substring(0, 12);
+                string initialEmail = "profile.smoke." + token + "@gaziden.test";
+                string updatedEmail = "profile.smoke.upd." + token + "@gaziden.test";
+                // Çalışma zamanı geçici test parolaları (stdout/stderr'a kesinlikle yazılmaz)
+                string initialPwd = "GzSmoke!" + token.Substring(0, 6) + "A1";
+                string newPwd = "GzSmoke!" + token.Substring(6, 6) + "B2";
+                string wrongPwd = "GzWrong!" + token.Substring(0, 6) + "X9";
+
+                // Geçici standart kullanıcıyı gerçek AuthService.RegisterAsync üzerinden oluştur
+                Models.Auth.RegisterRequest regReq = new Models.Auth.RegisterRequest
+                {
+                    FirstName = "Profil",
+                    LastName = "Test",
+                    Email = initialEmail,
+                    Phone = "05321112233",
+                    Password = initialPwd,
+                    ConfirmPassword = initialPwd
+                };
+
+                Models.Auth.RegisterResult regRes = container.AuthService.RegisterAsync(regReq).GetAwaiter().GetResult();
+                if (regRes == null || !regRes.IsSuccess || regRes.UserId <= 0)
+                {
+                    Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> Geçici kullanıcı oluşturulamadı.");
+                    return 1;
+                }
+
+                tempUserId = regRes.UserId;
+                Console.WriteLine("[PROFILE-SMOKE] Temp Fixture Created    : user_id=" + tempUserId);
+
+                // Gerçek LoginAsync akışıyla oturum aç (sahte SessionContext kullanılmaz)
+                Models.Auth.LoginResult login1 = container.AuthService.LoginAsync(initialEmail, initialPwd).GetAwaiter().GetResult();
+                if (login1 == null || !login1.IsSuccess || login1.Session == null || login1.Session.UserId != tempUserId)
+                {
+                    Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> Geçici kullanıcı ile gerçek LoginAsync başarısız.");
+                    return 1;
+                }
+
+                Guid originalSessionId = login1.Session.SessionId;
+                DateTime originalAuthUtc = login1.Session.AuthenticatedAtUtc;
+                Console.WriteLine("[PROFILE-SMOKE] Real Auth Login         : PASS (AuthService.LoginAsync)");
+
+                // 1 & 2. Profil ve istatistik okuma (ProfileService -> ProfileRepository + vw_user_listing_statistics)
+                ProfileLoadResult loadRes = container.ProfileService.GetCurrentProfileAsync().GetAwaiter().GetResult();
+                if (loadRes == null || !loadRes.IsSuccess || loadRes.Profile == null || loadRes.Statistics == null ||
+                    loadRes.Profile.UserId != tempUserId ||
+                    loadRes.Profile.Role != UserRole.User ||
+                    loadRes.Profile.Status != UserStatus.Active ||
+                    loadRes.Statistics.TotalListings != 0 ||
+                    loadRes.Statistics.FavoriteCount != 0)
+                {
+                    Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> Senaryo 1-2 (Profil ve istatistik okuma) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[PROFILE-SMOKE] 1. Profile Read         : PASS (ProfileService + ProfileRepository)");
+                Console.WriteLine("[PROFILE-SMOKE] 2. Statistics Read      : PASS (vw_user_listing_statistics)");
+
+                // 3. Ad, soyad ve telefon güncelleme + SessionManager senkronizasyonu
+                ProfileUpdateResult updNamePhone = container.ProfileService.UpdateCurrentProfileAsync(new ProfileUpdateRequest
+                {
+                    FirstName = "Güncel",
+                    LastName = "Kullanıcı",
+                    Email = initialEmail,
+                    Phone = "05334445566"
+                }).GetAwaiter().GetResult();
+
+                SessionContext afterUpd1 = container.SessionManager.CurrentSession;
+                if (updNamePhone == null || !updNamePhone.IsSuccess || updNamePhone.UpdatedProfile == null ||
+                    !string.Equals(updNamePhone.UpdatedProfile.FirstName, "Güncel", StringComparison.Ordinal) ||
+                    !string.Equals(updNamePhone.UpdatedProfile.LastName, "Kullanıcı", StringComparison.Ordinal) ||
+                    !string.Equals(updNamePhone.UpdatedProfile.Phone, "0533 444 55 66", StringComparison.Ordinal) ||
+                    afterUpd1 == null ||
+                    afterUpd1.SessionId != originalSessionId ||
+                    afterUpd1.UserId != tempUserId ||
+                    afterUpd1.Role != UserRole.User ||
+                    afterUpd1.AuthenticatedAtUtc != originalAuthUtc ||
+                    !string.Equals(afterUpd1.FullName, "Güncel Kullanıcı", StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> Senaryo 3 (Ad/soyad/telefon güncelleme ve Session senkronizasyonu) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[PROFILE-SMOKE] 3. Name/Phone & Session : PASS (SessionId/AuthUtc korundu)");
+
+                // 4. E-posta güncelleme
+                ProfileUpdateResult updEmailRes = container.ProfileService.UpdateCurrentProfileAsync(new ProfileUpdateRequest
+                {
+                    FirstName = "Güncel",
+                    LastName = "Kullanıcı",
+                    Email = updatedEmail,
+                    Phone = "0533 444 55 66"
+                }).GetAwaiter().GetResult();
+
+                SessionContext afterUpd2 = container.SessionManager.CurrentSession;
+                if (updEmailRes == null || !updEmailRes.IsSuccess || updEmailRes.UpdatedProfile == null ||
+                    !string.Equals(updEmailRes.UpdatedProfile.Email, updatedEmail, StringComparison.Ordinal) ||
+                    !updEmailRes.UpdatedProfile.UpdatedAt.HasValue ||
+                    afterUpd2 == null ||
+                    afterUpd2.SessionId != originalSessionId ||
+                    !string.Equals(afterUpd2.Email, updatedEmail, StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> Senaryo 4 (E-posta güncelleme) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[PROFILE-SMOKE] 4. Email Update         : PASS (updated_at trigger + Session sync)");
+
+                // 5. Mükerrer e-posta reddi (SQLSTATE 23505)
+                string existingOtherEmail = null;
+                using (NpgsqlConnection conn = container.ConnectionFactory.OpenConnectionAsync().GetAwaiter().GetResult())
+                using (NpgsqlCommand cmd = container.ConnectionFactory.CreateCommand(
+                    conn,
+                    "SELECT email FROM public.users WHERE user_id <> @uid ORDER BY user_id ASC LIMIT 1;"))
+                {
+                    cmd.Parameters.Add("@uid", NpgsqlTypes.NpgsqlDbType.Integer).Value = tempUserId;
+                    object scalar = cmd.ExecuteScalarAsync().GetAwaiter().GetResult();
+                    if (scalar != null && scalar != DBNull.Value)
+                    {
+                        existingOtherEmail = Convert.ToString(scalar);
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(existingOtherEmail))
+                {
+                    Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> Mükerrer e-posta testi için mevcut başka kullanıcı bulunamadı.");
+                    return 1;
+                }
+
+                ProfileUpdateResult dupEmailRes = container.ProfileService.UpdateCurrentProfileAsync(new ProfileUpdateRequest
+                {
+                    FirstName = "Güncel",
+                    LastName = "Kullanıcı",
+                    Email = existingOtherEmail,
+                    Phone = "0533 444 55 66"
+                }).GetAwaiter().GetResult();
+
+                if (dupEmailRes == null || dupEmailRes.IsSuccess ||
+                    container.SessionManager.CurrentSession == null ||
+                    !string.Equals(container.SessionManager.CurrentSession.Email, updatedEmail, StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> Senaryo 5 (Mükerrer e-posta reddi) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[PROFILE-SMOKE] 5. Duplicate Email 23505: PASS (Session değişmedi)");
+
+                // 6. Rol ve hesap durumunun korunması (Repository seviyesi)
+                UserProfileModel repoCheck = container.ProfileRepository.GetUserProfileAsync(tempUserId).GetAwaiter().GetResult();
+                if (repoCheck == null || repoCheck.Role != UserRole.User || repoCheck.Status != UserStatus.Active)
+                {
+                    Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> Senaryo 6 (Rol ve durum koruması) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[PROFILE-SMOKE] 6. Role/Status Guard    : PASS (Repository: User / Active)");
+
+                // Eski password_hash'i yalnızca bellek içinde yakala (asla loglama) — Senaryo 11 CAS testi için
+                Models.Auth.AuthUserRecord oldPwdState = container.AuthRepository.GetPasswordStateByUserIdAsync(tempUserId).GetAwaiter().GetResult();
+                if (oldPwdState == null || string.IsNullOrWhiteSpace(oldPwdState.PasswordHash))
+                {
+                    Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> Mevcut parola durumu okunamadı.");
+                    return 1;
+                }
+                string staleOldHash = oldPwdState.PasswordHash;
+
+                // 7. Yanlış mevcut parola ile parola değiştirme reddi (Gerçek AuthService)
+                ProfilePasswordChangeResult wrongPwdRes = container.ProfileService
+                    .ChangeCurrentPasswordAsync(wrongPwd, newPwd, newPwd)
+                    .GetAwaiter()
+                    .GetResult();
+                if (wrongPwdRes == null || wrongPwdRes.IsSuccess || wrongPwdRes.SessionInvalidated)
+                {
+                    Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> Senaryo 7 (Yanlış mevcut parola reddi) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[PROFILE-SMOKE] 7. Wrong Current Pwd    : PASS (AuthService reddi)");
+
+                // 8. Geçerli parola değiştirme (Gerçek AuthService + PBKDF2-SHA256 600k)
+                ProfilePasswordChangeResult validPwdRes = container.ProfileService
+                    .ChangeCurrentPasswordAsync(initialPwd, newPwd, newPwd)
+                    .GetAwaiter()
+                    .GetResult();
+                if (validPwdRes == null || !validPwdRes.IsSuccess ||
+                    container.SessionManager.CurrentSession == null ||
+                    container.SessionManager.CurrentSession.SessionId != originalSessionId)
+                {
+                    Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> Senaryo 8 (Geçerli parola değiştirme) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[PROFILE-SMOKE] 8. Valid Password Change: PASS (AuthService + aktif oturum korundu)");
+
+                // 9. Eski parolanın artık doğrulanmaması (Gerçek Logout + LoginAsync)
+                container.AuthService.Logout();
+                Models.Auth.LoginResult oldPwdLogin = container.AuthService.LoginAsync(updatedEmail, initialPwd).GetAwaiter().GetResult();
+                if (oldPwdLogin != null && oldPwdLogin.IsSuccess)
+                {
+                    Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> Senaryo 9 (Eski parola hâlâ doğrulanıyor).");
+                    return 1;
+                }
+                Console.WriteLine("[PROFILE-SMOKE] 9. Old Password Rejected: PASS (AuthService.LoginAsync)");
+
+                // 10. Yeni e-posta ve yeni parolanın doğrulanması (Gerçek LoginAsync)
+                Models.Auth.LoginResult newPwdLogin = container.AuthService.LoginAsync(updatedEmail, newPwd).GetAwaiter().GetResult();
+                if (newPwdLogin == null || !newPwdLogin.IsSuccess || newPwdLogin.Session == null || newPwdLogin.Session.UserId != tempUserId)
+                {
+                    Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> Senaryo 10 (Yeni e-posta/parola girişi) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[PROFILE-SMOKE] 10. New Email/Pwd Login : PASS (AuthService.LoginAsync)");
+
+                // 11. Eski password_hash üzerinden atomik CAS güncellemesinin reddi (Repository seviyesi)
+                string anotherHash = container.PasswordHasher.HashPassword("GzExtra!" + token.Substring(0, 6) + "C3");
+                bool staleCasUpdated = container.AuthRepository
+                    .UpdatePasswordHashAtomicAsync(tempUserId, staleOldHash, anotherHash)
+                    .GetAwaiter()
+                    .GetResult();
+                if (staleCasUpdated)
+                {
+                    Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> Senaryo 11 (Eski password_hash CAS reddi) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[PROFILE-SMOKE] 11. Stale Hash CAS Guard: PASS (AuthRepository: 0 satır)");
+
+                // 12. Geçici kullanıcı hesabının güvenli biçimde temizlenmesi
+                container.AuthService.Logout();
+                int cleanedUserId = tempUserId;
+                int deletedRows = DeleteTempSmokeUser(container.ConnectionFactory, cleanedUserId);
+                tempUserId = 0;
+
+                UserProfileModel afterDelete = container.ProfileRepository.GetUserProfileAsync(cleanedUserId).GetAwaiter().GetResult();
+                if (deletedRows != 1 || afterDelete != null)
+                {
+                    Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> Senaryo 12 (Geçici hesap temizliği) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[PROFILE-SMOKE] 12. Temp User Cleanup   : PASS (user_id=" + cleanedUserId + " temizlendi)");
+                Console.WriteLine("[PROFILE-SMOKE] Sequence Note           : Identity sequence değerleri delete ile geri sarılmaz (PostgreSQL standardı).");
+                Console.WriteLine("PROFILE SMOKE TEST: PASS");
+                return 0;
+            }
+            catch (InvalidOperationException ex)
+            {
+                Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> " + ex.Message);
+                return 1;
+            }
+            catch (Exception ex)
+            {
+                DatabaseErrorInfo err = PostgresErrorTranslator.Translate(ex);
+                Console.Error.WriteLine("PROFILE SMOKE TEST: FAIL -> " + err.UserMessage);
+                return 1;
+            }
+            finally
+            {
+                if (tempUserId > 0 && container != null)
+                {
+                    try
+                    {
+                        DeleteTempSmokeUser(container.ConnectionFactory, tempUserId);
+                        Console.WriteLine("[PROFILE-SMOKE] Failsafe Cleanup        : Geçici user_id=" + tempUserId + " temizlendi.");
+                    }
+                    catch
+                    {
+                        Console.Error.WriteLine("[PROFILE-SMOKE] Failsafe Cleanup WARN   : Geçici user_id=" + tempUserId + " otomatik temizlenemedi.");
+                    }
+                }
+
+                if (container != null)
+                {
+                    container.Dispose();
+                    Console.WriteLine("[PROFILE-SMOKE] Resource Disposal       : Completed");
+                }
+
+                Console.Out.Flush();
+                Console.Error.Flush();
+            }
+        }
+
+        private static int DeleteTempSmokeUser(DbConnectionFactory factory, int userId)
+        {
+            const string sql = "DELETE FROM public.users WHERE user_id = @user_id AND role = 'User';";
+            using (NpgsqlConnection conn = factory.OpenConnectionAsync().GetAwaiter().GetResult())
+            using (NpgsqlCommand cmd = factory.CreateCommand(conn, sql))
+            {
+                cmd.Parameters.Add("@user_id", NpgsqlTypes.NpgsqlDbType.Integer).Value = userId;
+                return cmd.ExecuteNonQueryAsync().GetAwaiter().GetResult();
             }
         }
 

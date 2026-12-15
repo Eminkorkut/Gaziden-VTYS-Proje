@@ -243,3 +243,77 @@ Aşağıdaki senaryolar kullanıcı tarafından canlı WinForms uygulamasında d
 #### C. Sonraki Fazlara Bırakılan Kapsam ve Kontrollü Testler
 - `Profilim` ve parola değiştirme ekranı entegrasyonu: **Faz 6.4.6** kapsamında gerçekleştirilecektir.
 - Kapsamlı regresyon testleri ve eşzamanlı görünürlük değişikliği testleri (pasif katalog, uzun süreli bellek/GDI+ ve aktif oturum rol değişikliği ile birlikte): **Faz 6.4.7** kontrollü test kapsamına bırakılmıştır.
+
+---
+
+## Faz 6.4.6 — PostgreSQL Profil, Parola ve Oturum Yönetimi
+
+### 1. Repository ve Service Sözleşmeleri
+- **Yeni model dosyası:** `Models/ProfileModels.cs` (`UserProfileModel`, `UserProfileStatistics`, `ProfileUpdateRequest`, `ProfileLoadResult`, `ProfileUpdateResult`, `ProfilePasswordChangeResult`, `ProfileUpdateDbResult`).
+- **Yeni repository (`Data/Postgres/ProfileRepository.cs`):**
+  - `GetUserProfileAsync`: `public.users` üzerinden yalnızca profil sütunlarını okur (`password_hash` kesinlikle SELECT edilmez).
+  - `GetUserStatisticsAsync`: `public.vw_user_listing_statistics` üzerinden `BIGINT` (`long`) ilan ve favori sayaçlarını okur.
+  - `UpdateUserProfileAsync`: `ReadCommitted` transaction içinde yalnızca `first_name`, `last_name`, `email`, `phone` sütunlarını günceller (`WHERE user_id = @user_id AND status = 'Active' AND role = 'User'`), `RETURNING` ile güncel satırı döndürür. `created_at` ve `updated_at` manuel değiştirilmez (`updated_at` mevcut trigger ile güncellenir). Mükerrer e-posta benzersizliği PostgreSQL `uidx_users_email_lower` (`SQLSTATE 23505`) ile garanti edilir.
+- **Yeni servis (`Services/ProfileService.cs`):**
+  - `GetCurrentProfileAsync`, `GetCurrentStatisticsAsync`, `UpdateCurrentProfileAsync`, `ChangeCurrentPasswordAsync`.
+  - Kullanıcı kimliği yalnızca doğrulanmış `SessionContext.UserId` üzerinden alınır; her korumalı işlemde `User` rolü ve canlı `ValidateCurrentSessionAsync()` doğrulanır.
+  - `AppServiceContainer.ProfileRepository` ve `AppServiceContainer.ProfileService` üzerinden bağlandı.
+
+### 2. Kullanıcı İstatistikleri ve Semantik Ayrım
+- `ProfileControl` üzerindeki 4 istatistik kartı `vw_user_listing_statistics` View kolonlarına bağlandı:
+  - **Toplam İlan:** `total_listings` (`İlanlarım -> Tümü`)
+  - **Aktif İlan:** `active_listings` (`status = 'Active'`, `İlanlarım -> Aktif` sekmesi ile tutarlı; `visible_listings` ile fark oluştuğunda araç ipucu/tooltip üzerinde ayrı ayrı gösterilir)
+  - **Satılan Araç:** `sold_listings` (`İlanlarım -> Satıldı`)
+  - **Favori Sayısı:** `favorite_count` (`Favorilerim -> Tümü`)
+
+### 3. SessionContext ve SessionManager Senkronizasyonu
+- `SessionContext` immutable yapısını korur; yeni `WithUpdatedProfile(firstName, lastName, email)` metodu `SessionId`, `UserId`, `Role`, `IsPreviewSession` ve `AuthenticatedAtUtc` değerlerini koruyarak yeni immutable kopya üretir.
+- `SessionManager.RefreshCurrentSessionProfile(expectedSessionId, firstName, lastName, email)` thread-safe lock altında `SessionId` eşleşmesini doğrular, eşleşiyorsa oturumu yeniler ve mevcut `SessionChanged` olayını yayınlar; eski async işlemler yeni bir kullanıcı oturumunu değiştiremez.
+- `MainForm` mevcut `SessionChanged` aboneliği ile üst başlıktaki kullanıcı adını anında günceller. Commit başarısızsa oturum değiştirilmez; belirsiz commit durumunda otomatik yeniden yazma yapılmaz, PostgreSQL'den güncel profil okunur.
+
+### 4. Parola Değiştirme Entegrasyonu
+- `ProfileService.ChangeCurrentPasswordAsync`, Faz 6.3'te geliştirilen mevcut `IAuthService.ChangePasswordAsync` metodunu doğrudan yeniden kullanır (PBKDF2-HMAC-SHA256, 600.000 iterasyon, mevcut `AuthRepository.UpdatePasswordHashAtomicAsync` atomik CAS güncellemesi).
+- Parolalar kesinlikle trim edilmez, loglanmaz ve UI modelinde saklanmaz; işlem sonunda parola alanları her durumda temizlenir.
+- **Oturum davranışı:** Başarılı parola değişikliği mevcut oturumu sonlandırmaz (`AuthService` sözleşmesi gereği kullanıcı oturumu açık kalır; sonraki girişlerde yeni parola kullanılır). Hesap eşzamanlı olarak pasifleştirilmişse `AuthService` oturumu sonlandırır ve `MainForm` güvenli şekilde `LoginForm`'a döner.
+
+### 5. UI Entegrasyonu
+- **`ProfileControl`:** PostgreSQL modunda `ProfileService` ile bağlandı; önizleme rozeti gizlendi; kişisel bilgi düzenleme/kaydetme/iptal, `HasUnsavedProfileChanges`, gerçek istatistik kartları ve parola değiştirme etkinleştirildi. Mock constructor/setter uyumluluğu korundu.
+- **`MainForm`:** `Profilim` menüsü PostgreSQL modunda etkinleştirildi; böylece tüm standart kullanıcı ekranları (`Ana Sayfa`, `İlanlarım`, `İlan Ver`, `Favorilerim`, `Profilim`) gerçek PostgreSQL backend'ine bağlanmış oldu.
+
+### 6. Kontrollü Native Profil Smoke Testi (Fixture ve Cleanup)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File database\setup\test_profile_smoke.ps1 -Configuration Release -AllowWrite
+```
+
+- Varsayılan olarak `-AllowWrite` olmadan çalışmaz; mevcut seed hesaplarına dokunmaz.
+- Benzersiz e-postalı tek bir geçici standart kullanıcıyı gerçek `AuthService.RegisterAsync` ile oluşturur, gerçek `AuthService.LoginAsync` ile oturum açar, 12 senaryoyu (profil/istatistik okuma, ad/soyad/telefon/e-posta güncelleme, `SessionId`/`AuthenticatedAtUtc` korunumu, mükerrer e-posta `23505`, rol/durum koruması, yanlış/geçerli parola değiştirme, eski parola reddi, yeni parola girişi, eski hash atomik CAS reddi, temizlik) doğrular ve `finally` bloğunda garantili temizlik yapar. Test parolaları ve hash değerleri çıktıya yazılmaz.
+
+### 7. Doğrulama Sonuçları (Faz 6.4.6)
+
+#### A. Doğrulanmış Native ve Otomatik Test Sonuçları
+- **`test_profile_smoke.ps1 -Configuration Release -AllowWrite`:** **PASS** (`Process Exit Code: 0`)
+  - Canlı PostgreSQL profil/parola senaryoları: **12/12 PASS**
+  - Gerçek `AuthService` authentication (`LoginAsync`): **PASS**
+  - Profil ve `SessionManager` senkronizasyonu (`SessionId` / `AuthenticatedAtUtc` korunumu): **PASS**
+  - `Duplicate Email 23505`: **PASS**
+  - `Role/Status Guard`: **PASS**
+  - Parola değiştirme (`PBKDF2-HMAC-SHA256`, 600.000 iterasyon): **PASS**
+  - Eski parola reddi ve yeni e-posta/parolayla giriş: **PASS**
+  - `Stale Hash CAS Guard`: **PASS**
+  - Geçici kullanıcı temizliği (`user_id = 123`): **PASS**
+  - `Resource Disposal`: **Completed**
+- **Hedefli çevrimdışı testler:** **7/7 PASS**
+- **Debug ve Release MSBuild:** `0` hata, `0` uyarı
+
+#### B. Kullanıcı Tarafından Onaylanan Manuel WinForms Testleri
+Aşağıdaki senaryolar kullanıcı tarafından canlı WinForms uygulamasında doğrulanmış ve onaylanmıştır:
+- Gerçek standart kullanıcı girişi ve `Profilim` ekranı açılışı.
+- Kullanıcı istatistiklerinin görüntülenmesi.
+- Ad, soyad veya telefon güncelleme ve `MainForm` üst başlığındaki kullanıcı adının anında güncellenmesi.
+- E-posta değiştirme.
+- Parola değiştirme.
+- `Logout` sonrasında yeni e-posta ve yeni parolayla tekrar giriş.
+
+#### C. Sonraki Fazlara Bırakılan Kapsam ve Kontrollü Testler
+- Tüm standart kullanıcı ekranlarının (Faz 6.4.2–6.4.6) kapsamlı regresyon testleri, pasif katalog, eşzamanlı görünürlük değişikliği, uzun süreli bellek/GDI+ ve aktif oturum rol değişikliği testleri: **Faz 6.4.7** kapsamına bırakılmıştır.

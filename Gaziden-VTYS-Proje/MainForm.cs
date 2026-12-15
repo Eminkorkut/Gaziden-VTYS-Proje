@@ -267,6 +267,11 @@ namespace Gaziden_VTYS_Proje
                 _myListingsControl.CancelPendingOperations();
             }
 
+            if (_profileControl != null && !_profileControl.IsDisposed)
+            {
+                _profileControl.CancelPendingOperations();
+            }
+
             if (_serviceContainer != null && _serviceContainer.AuthService != null)
             {
                 _serviceContainer.AuthService.Logout();
@@ -522,27 +527,56 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToProfile()
         {
-            if (_isPostgresMode)
+            if (_activeControl != _profileControl && !CanLeaveActiveControl())
             {
-                ShowPlannedFeatureInfo("Profilim (Faz 6.4.6)");
                 return;
             }
 
+            bool createdNow = false;
             if (_profileControl == null || _profileControl.IsDisposed)
             {
                 _profileControl = new ProfileControl();
                 _profileControl.Dock = DockStyle.Fill;
-                _profileControl.SetStores(_userStore, _listingStore, _favoriteStore);
+                if (_isPostgresMode)
+                {
+                    _profileControl.SetPostgresServices(
+                        _serviceContainer.ProfileService,
+                        _serviceContainer.SessionManager);
+                    _profileControl.SessionInvalidated += ProfileControl_SessionInvalidated;
+                }
+                else
+                {
+                    _profileControl.SetStores(_userStore, _listingStore, _favoriteStore);
+                }
                 _profileControl.NavigateToMyListingsRequested += ProfileControl_NavigateToMyListingsRequested;
                 _profileControl.NavigateToFavoritesRequested += ProfileControl_NavigateToFavoritesRequested;
+                createdNow = true;
             }
-            else
+            else if (!_isPostgresMode)
             {
                 _profileControl.RefreshData();
             }
 
             ShowContentControl(_profileControl);
             SetActiveNavigationButton(btnProfile);
+
+            if (_isPostgresMode && !createdNow)
+            {
+                TriggerProfileRefreshAsync();
+            }
+        }
+
+        private async void TriggerProfileRefreshAsync()
+        {
+            if (_profileControl != null && !_profileControl.IsDisposed)
+            {
+                await _profileControl.RefreshPostgresAsync();
+            }
+        }
+
+        private void ProfileControl_SessionInvalidated(object sender, EventArgs e)
+        {
+            HandleSessionInvalidated();
         }
 
         private void ShowContentControl(UserControl targetControl)
@@ -665,8 +699,10 @@ namespace Gaziden_VTYS_Proje
 
             if (_profileControl != null)
             {
+                _profileControl.CancelPendingOperations();
                 _profileControl.NavigateToMyListingsRequested -= ProfileControl_NavigateToMyListingsRequested;
                 _profileControl.NavigateToFavoritesRequested -= ProfileControl_NavigateToFavoritesRequested;
+                _profileControl.SessionInvalidated -= ProfileControl_SessionInvalidated;
                 if (!_profileControl.IsDisposed)
                 {
                     _profileControl.Dispose();
@@ -1164,6 +1200,11 @@ namespace Gaziden_VTYS_Proje
                 _myListingsControl.CancelPendingOperations();
             }
 
+            if (_profileControl != null && !_profileControl.IsDisposed)
+            {
+                _profileControl.CancelPendingOperations();
+            }
+
             ClosedByLogout = true;
             _bypassCloseGuard = true;
 
@@ -1190,6 +1231,11 @@ namespace Gaziden_VTYS_Proje
             if (_myListingsControl != null && !_myListingsControl.IsDisposed)
             {
                 _myListingsControl.CancelPendingOperations();
+            }
+
+            if (_profileControl != null && !_profileControl.IsDisposed)
+            {
+                _profileControl.CancelPendingOperations();
             }
 
             if (_bypassCloseGuard)
