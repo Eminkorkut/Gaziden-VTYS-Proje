@@ -20,6 +20,8 @@ namespace Gaziden_VTYS_Proje.Services
         public SessionManager SessionManager { get; private set; }
         public AuthRepository AuthRepository { get; private set; }
         public IAuthService AuthService { get; private set; }
+        public CatalogRepository CatalogRepository { get; private set; }
+        public CatalogService CatalogService { get; private set; }
 
         public AppServiceContainer(DatabaseConfig databaseConfig)
         {
@@ -34,6 +36,8 @@ namespace Gaziden_VTYS_Proje.Services
             SessionManager = new SessionManager();
             AuthRepository = new AuthRepository(ConnectionFactory);
             AuthService = new AuthService(AuthRepository, PasswordHasher, SessionManager);
+            CatalogRepository = new CatalogRepository(ConnectionFactory);
+            CatalogService = new CatalogService(CatalogRepository, SessionManager);
         }
 
         /// <summary>

@@ -145,6 +145,7 @@
     <Compile Include="Models\AdminDashboardStatistics.cs" />
     <Compile Include="Models\VehicleBrandModel.cs" />
     <Compile Include="Models\VehicleModelEntry.cs" />
+    <Compile Include="Models\CatalogReferenceModels.cs" />
     <Compile Include="Models\Reports\ReportModels.cs" />
     <Compile Include="Models\Auth\AuthModels.cs" />
     <Compile Include="Helpers\UserValidationHelper.cs" />
@@ -155,8 +156,10 @@
     <Compile Include="Data\Postgres\DbConnectionFactory.cs" />
     <Compile Include="Data\Postgres\PostgresErrorTranslator.cs" />
     <Compile Include="Data\Postgres\AuthRepository.cs" />
+    <Compile Include="Data\Postgres\CatalogRepository.cs" />
     <Compile Include="Services\IAuthService.cs" />
     <Compile Include="Services\AuthService.cs" />
+    <Compile Include="Services\CatalogService.cs" />
     <Compile Include="Services\AppServiceContainer.cs" />
     <Compile Include="Services\Reports\IReportService.cs" />
     <Compile Include="Services\Reports\InMemoryReportService.cs" />

@@ -7,13 +7,16 @@ using System.Windows.Forms;
 using Gaziden_VTYS_Proje.Config;
 using Gaziden_VTYS_Proje.Data.Postgres;
 using Gaziden_VTYS_Proje.Helpers;
+using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.Services;
+using Npgsql;
 
 namespace Gaziden_VTYS_Proje
 {
     internal static class Program
     {
         private const string SmokeTestArgument = "--db-smoke-test";
+        private const string CatalogSmokeTestArgument = "--catalog-smoke-test";
         private const string ProvisionSeedPasswordArgument = "--provision-seed-password";
         private const string DiagnosticArgument = "--diagnostic";
 
@@ -33,6 +36,12 @@ namespace Gaziden_VTYS_Proje
             {
                 ConfigureCliUtf8Streams();
                 return RunDatabaseSmokeTest();
+            }
+
+            if (HasArgument(args, CatalogSmokeTestArgument))
+            {
+                ConfigureCliUtf8Streams();
+                return RunCatalogSmokeTest();
             }
 
             if (HasArgument(args, ProvisionSeedPasswordArgument))
@@ -393,6 +402,238 @@ namespace Gaziden_VTYS_Proje
                 Console.Out.Flush();
                 Console.Error.Flush();
             }
+        }
+
+        private static int RunCatalogSmokeTest()
+        {
+            AppServiceContainer container = null;
+            try
+            {
+                DatabaseConfig config = DatabaseConfig.LoadFromEnvironment();
+                Console.WriteLine("[CATALOG] Config                 : " + config.ToSafeSummary());
+
+                container = new AppServiceContainer(config);
+
+                DbSmokeTestResult connCheck = container.ConnectionFactory
+                    .RunSmokeTestAsync()
+                    .GetAwaiter()
+                    .GetResult();
+                if (!connCheck.IsSuccess)
+                {
+                    Console.Error.WriteLine("CATALOG SMOKE TEST: FAIL -> " + (connCheck.ErrorMessage ?? "Bağlantı doğrulanamadı."));
+                    return 1;
+                }
+
+                Console.WriteLine("[CATALOG] Database / Role        : " + connCheck.DatabaseName + " / " + connCheck.CurrentUser);
+
+                CatalogRepository repo = container.CatalogRepository;
+
+                List<VehicleBrandModel> activeBrands = repo.GetActiveBrandsAsync(false).GetAwaiter().GetResult();
+                List<VehicleBrandModel> activeBrandsWithModels = repo.GetActiveBrandsAsync(true).GetAwaiter().GetResult();
+                if (activeBrands.Count == 0 || activeBrandsWithModels.Count == 0 || activeBrandsWithModels.Count > activeBrands.Count)
+                {
+                    Console.Error.WriteLine("CATALOG SMOKE TEST: FAIL -> Aktif marka sayıları beklenmeyen durumda.");
+                    return 1;
+                }
+
+                if (HasDuplicateIds(activeBrands, b => b.Id) || HasDuplicateIds(activeBrandsWithModels, b => b.Id))
+                {
+                    Console.Error.WriteLine("CATALOG SMOKE TEST: FAIL -> Aktif marka listesinde mükerrer kayıt tespit edildi.");
+                    return 1;
+                }
+
+                Console.WriteLine("[CATALOG] Active Brands          : " + activeBrands.Count + " (WithActiveModel=" + activeBrandsWithModels.Count + ")");
+
+                VehicleBrandModel sampleBrand = activeBrandsWithModels[0];
+                List<VehicleModelEntry> sampleModels = repo.GetActiveModelsByBrandIdAsync(sampleBrand.Id).GetAwaiter().GetResult();
+                if (sampleModels.Count == 0 || HasDuplicateIds(sampleModels, m => m.Id))
+                {
+                    Console.Error.WriteLine("CATALOG SMOKE TEST: FAIL -> Seçilen marka için aktif modeller doğrulanamadı.");
+                    return 1;
+                }
+
+                foreach (VehicleModelEntry model in sampleModels)
+                {
+                    if (model.BrandId != sampleBrand.Id || !model.IsActive)
+                    {
+                        Console.Error.WriteLine("CATALOG SMOKE TEST: FAIL -> Aktif model marka/aktiflik tutarsızlığı.");
+                        return 1;
+                    }
+                }
+
+                Console.WriteLine("[CATALOG] Active Models (" + sampleBrand.Name + ") : " + sampleModels.Count);
+
+                // Mevcut veride pasif marka varsa (veri degistirmeden) yeni ilan modeli donmedigini dogrula
+                int? existingInactiveBrandId = FindAnyInactiveBrandIdReadOnly(container.ConnectionFactory);
+                if (existingInactiveBrandId.HasValue)
+                {
+                    List<VehicleModelEntry> inactiveBrandModels = repo.GetActiveModelsByBrandIdAsync(existingInactiveBrandId.Value).GetAwaiter().GetResult();
+                    if (inactiveBrandModels.Count != 0)
+                    {
+                        Console.Error.WriteLine("CATALOG SMOKE TEST: FAIL -> Pasif marka için aktif model döndürüldü.");
+                        return 1;
+                    }
+
+                    Console.WriteLine("[CATALOG] Inactive Brand Guard   : PASS (brand_id=" + existingInactiveBrandId.Value + ", models=0)");
+                }
+                else
+                {
+                    Console.WriteLine("[CATALOG] Inactive Brand Guard   : SKIPPED (Mevcut veride pasif marka kaydı bulunmuyor; canlı veri değiştirilmedi)");
+                }
+
+                List<VehicleCategoryModel> activeCategories = repo.GetActiveCategoriesAsync().GetAwaiter().GetResult();
+                if (activeCategories.Count == 0 || HasDuplicateIds(activeCategories, c => c.CategoryId))
+                {
+                    Console.Error.WriteLine("CATALOG SMOKE TEST: FAIL -> Aktif araç kategorileri doğrulanamadı.");
+                    return 1;
+                }
+
+                Console.WriteLine("[CATALOG] Active Categories      : " + activeCategories.Count);
+
+                List<CityModel> cities = repo.GetCitiesAsync().GetAwaiter().GetResult();
+                if (cities.Count == 0 || HasDuplicateIds(cities, c => c.CityId))
+                {
+                    Console.Error.WriteLine("CATALOG SMOKE TEST: FAIL -> Şehir listesi doğrulanamadı.");
+                    return 1;
+                }
+
+                foreach (CityModel city in cities)
+                {
+                    if (string.IsNullOrEmpty(city.PlateCode) || city.PlateCode.Length != 2)
+                    {
+                        Console.Error.WriteLine("CATALOG SMOKE TEST: FAIL -> Plaka kodu 2 karakter korunmadı (" + city.Name + ").");
+                        return 1;
+                    }
+                }
+
+                Console.WriteLine("[CATALOG] Cities                 : " + cities.Count + " (Sample=" + cities[0].Name + "/" + cities[0].PlateCode + ")");
+
+                CityModel sampleCity = cities[0];
+                List<DistrictModel> districts = repo.GetDistrictsByCityIdAsync(sampleCity.CityId).GetAwaiter().GetResult();
+                if (districts.Count == 0 || HasDuplicateIds(districts, d => d.DistrictId))
+                {
+                    Console.Error.WriteLine("CATALOG SMOKE TEST: FAIL -> İlçe listesi doğrulanamadı.");
+                    return 1;
+                }
+
+                foreach (DistrictModel district in districts)
+                {
+                    if (district.CityId != sampleCity.CityId)
+                    {
+                        Console.Error.WriteLine("CATALOG SMOKE TEST: FAIL -> İlçe şehir eşleşmesi bozuk.");
+                        return 1;
+                    }
+                }
+
+                Console.WriteLine("[CATALOG] Districts (" + sampleCity.Name + ")    : " + districts.Count);
+
+                List<VehicleBrandModel> filterBrands = repo.GetFilterBrandsAsync().GetAwaiter().GetResult();
+                if (HasDuplicateIds(filterBrands, b => b.Id) || (connCheck.VisibleListingsCount > 0 && filterBrands.Count == 0))
+                {
+                    Console.Error.WriteLine("CATALOG SMOKE TEST: FAIL -> Ana sayfa filtre markaları doğrulanamadı.");
+                    return 1;
+                }
+
+                Console.WriteLine("[CATALOG] Filter Brands          : " + filterBrands.Count + " (vw_visible_listings=" + connCheck.VisibleListingsCount + ")");
+
+                if (filterBrands.Count > 0)
+                {
+                    VehicleBrandModel sampleFilterBrand = filterBrands[0];
+                    List<VehicleModelEntry> filterModels = repo.GetFilterModelsByBrandIdAsync(sampleFilterBrand.Id).GetAwaiter().GetResult();
+                    if (filterModels.Count == 0 || HasDuplicateIds(filterModels, m => m.Id))
+                    {
+                        Console.Error.WriteLine("CATALOG SMOKE TEST: FAIL -> Ana sayfa filtre modelleri doğrulanamadı.");
+                        return 1;
+                    }
+
+                    foreach (VehicleModelEntry fm in filterModels)
+                    {
+                        if (fm.BrandId != sampleFilterBrand.Id)
+                        {
+                            Console.Error.WriteLine("CATALOG SMOKE TEST: FAIL -> Filtre modeli başka markaya ait.");
+                            return 1;
+                        }
+                    }
+
+                    Console.WriteLine("[CATALOG] Filter Models (" + sampleFilterBrand.Name + ") : " + filterModels.Count);
+                }
+
+                VehicleBrandModel brandById = repo.GetBrandByIdAsync(sampleBrand.Id).GetAwaiter().GetResult();
+                VehicleModelEntry modelById = repo.GetModelByIdAsync(sampleModels[0].Id).GetAwaiter().GetResult();
+                VehicleCategoryModel catById = repo.GetCategoryByIdAsync(activeCategories[0].CategoryId).GetAwaiter().GetResult();
+                if (brandById == null || brandById.Id != sampleBrand.Id ||
+                    modelById == null || modelById.Id != sampleModels[0].Id ||
+                    catById == null || catById.CategoryId != activeCategories[0].CategoryId)
+                {
+                    Console.Error.WriteLine("CATALOG SMOKE TEST: FAIL -> Geçerli ID tekil referans çözümleme başarısız.");
+                    return 1;
+                }
+
+                VehicleBrandModel missingBrand = repo.GetBrandByIdAsync(int.MaxValue).GetAwaiter().GetResult();
+                VehicleModelEntry missingModel = repo.GetModelByIdAsync(int.MaxValue).GetAwaiter().GetResult();
+                VehicleCategoryModel missingCat = repo.GetCategoryByIdAsync(int.MaxValue).GetAwaiter().GetResult();
+                if (missingBrand != null || missingModel != null || missingCat != null)
+                {
+                    Console.Error.WriteLine("CATALOG SMOKE TEST: FAIL -> Bulunmayan ID için null döndürülmedi.");
+                    return 1;
+                }
+
+                Console.WriteLine("[CATALOG] Reference ById Checks  : PASS (Found & NotFound)");
+                Console.WriteLine("CATALOG SMOKE TEST: PASS");
+                return 0;
+            }
+            catch (InvalidOperationException ex)
+            {
+                Console.Error.WriteLine("CATALOG SMOKE TEST: FAIL -> " + ex.Message);
+                return 1;
+            }
+            catch (Exception ex)
+            {
+                DatabaseErrorInfo err = PostgresErrorTranslator.Translate(ex);
+                Console.Error.WriteLine("CATALOG SMOKE TEST: FAIL -> " + err.UserMessage);
+                return 1;
+            }
+            finally
+            {
+                if (container != null)
+                {
+                    container.Dispose();
+                    Console.WriteLine("[CATALOG] Resource Disposal      : Completed");
+                }
+
+                Console.Out.Flush();
+                Console.Error.Flush();
+            }
+        }
+
+        private static int? FindAnyInactiveBrandIdReadOnly(DbConnectionFactory factory)
+        {
+            const string sql = "SELECT b.brand_id FROM public.brands b WHERE b.is_active = FALSE LIMIT 1;";
+            using (NpgsqlConnection conn = factory.OpenConnectionAsync().GetAwaiter().GetResult())
+            using (NpgsqlCommand cmd = factory.CreateCommand(conn, sql))
+            {
+                object scalar = cmd.ExecuteScalarAsync().GetAwaiter().GetResult();
+                if (scalar == null || scalar == DBNull.Value)
+                {
+                    return null;
+                }
+
+                return Convert.ToInt32(scalar);
+            }
+        }
+
+        private static bool HasDuplicateIds<T>(List<T> items, Func<T, int> idSelector)
+        {
+            HashSet<int> seen = new HashSet<int>();
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (!seen.Add(idSelector(items[i])))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static void WriteCheckpoint(string message)
