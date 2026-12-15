@@ -26,10 +26,12 @@ namespace Gaziden_VTYS_Proje.Services
         public FavoriteRepository FavoriteRepository { get; private set; }
         public ProfileRepository ProfileRepository { get; private set; }
         public AdminDashboardRepository AdminDashboardRepository { get; private set; }
+        public AdminUserRepository AdminUserRepository { get; private set; }
         public ListingService ListingService { get; private set; }
         public FavoriteService FavoriteService { get; private set; }
         public ProfileService ProfileService { get; private set; }
         public AdminDashboardService AdminDashboardService { get; private set; }
+        public AdminUserService AdminUserService { get; private set; }
 
         public AppServiceContainer(DatabaseConfig databaseConfig)
         {
@@ -50,10 +52,12 @@ namespace Gaziden_VTYS_Proje.Services
             FavoriteRepository = new FavoriteRepository(ConnectionFactory);
             ProfileRepository = new ProfileRepository(ConnectionFactory);
             AdminDashboardRepository = new AdminDashboardRepository(ConnectionFactory);
+            AdminUserRepository = new AdminUserRepository(ConnectionFactory);
             ListingService = new ListingService(ListingRepository, FavoriteRepository, SessionManager, AuthService);
             FavoriteService = new FavoriteService(FavoriteRepository, SessionManager, AuthService);
             ProfileService = new ProfileService(ProfileRepository, SessionManager, AuthService);
             AdminDashboardService = new AdminDashboardService(AdminDashboardRepository, SessionManager, AuthService);
+            AdminUserService = new AdminUserService(AdminUserRepository, PasswordHasher, SessionManager, AuthService);
         }
 
         /// <summary>

@@ -29,6 +29,7 @@ namespace Gaziden_VTYS_Proje
         private const string ProfileSmokeTestArgument = "--profile-smoke-test";
         private const string Phase647RegressionArgument = "--phase6-4-7-regression";
         private const string AdminDashboardSmokeTestArgument = "--admin-dashboard-smoke-test";
+        private const string AdminUserSmokeTestArgument = "--admin-user-smoke-test";
         private const string GdiBenchmarkArgument = "--gdi-benchmark";
         private const string AllowWriteArgument = "--allow-write";
 
@@ -106,6 +107,13 @@ namespace Gaziden_VTYS_Proje
             {
                 ConfigureCliUtf8Streams();
                 return RunAdminDashboardSmokeTest();
+            }
+
+            if (HasArgument(args, AdminUserSmokeTestArgument))
+            {
+                ConfigureCliUtf8Streams();
+                bool allowWrite = HasArgument(args, AllowWriteArgument);
+                return RunAdminUserSmokeTest(allowWrite);
             }
 
             if (HasArgument(args, ProvisionSeedPasswordArgument))
@@ -2618,6 +2626,225 @@ namespace Gaziden_VTYS_Proje
                 {
                     container.Dispose();
                     Console.WriteLine("[ADMIN-DASH] 7. Resource Disposal       : Completed");
+                }
+
+                Console.Out.Flush();
+                Console.Error.Flush();
+            }
+        }
+
+        private static int RunAdminUserSmokeTest(bool allowWrite)
+        {
+            if (!allowWrite)
+            {
+                Console.Error.WriteLine("ADMIN USER SMOKE TEST: FAIL -> Yazma testi varsayılan olarak kapalıdır. Geçici kullanıcı fixture'ı ile çalıştırmak için --allow-write argümanını verin.");
+                Console.Error.Flush();
+                return 1;
+            }
+
+            AppServiceContainer container = null;
+            int adminId = 0;
+            int tempUserId = 0;
+
+            try
+            {
+                container = AppServiceContainer.CreateFromEnvironment();
+                DbSmokeTestResult baseCheck = container.ConnectionFactory.RunSmokeTestAsync().GetAwaiter().GetResult();
+                if (!string.Equals(baseCheck.DatabaseName, "gaziden_db", StringComparison.Ordinal) ||
+                    !string.Equals(baseCheck.CurrentUser, "gaziden_app", StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("ADMIN USER SMOKE TEST: FAIL -> Beklenen veritabanı/rol (gaziden_db / gaziden_app) eşleşmiyor.");
+                    return 1;
+                }
+
+                Console.WriteLine("[ADMIN-USER] Database / Role            : " + baseCheck.DatabaseName + " / " + baseCheck.CurrentUser);
+
+                int stdUserId = 0;
+                int userWithListingId = 0;
+
+                using (NpgsqlConnection conn = container.ConnectionFactory.OpenConnectionAsync().GetAwaiter().GetResult())
+                {
+                    using (NpgsqlCommand c1 = container.ConnectionFactory.CreateCommand(
+                        conn, "SELECT user_id FROM public.users WHERE role = 'Admin' AND status = 'Active' ORDER BY user_id ASC LIMIT 1;"))
+                    {
+                        object o = c1.ExecuteScalarAsync().GetAwaiter().GetResult();
+                        if (o != null && o != DBNull.Value) adminId = Convert.ToInt32(o);
+                    }
+
+                    using (NpgsqlCommand c2 = container.ConnectionFactory.CreateCommand(
+                        conn, "SELECT user_id FROM public.users WHERE role = 'User' AND status = 'Active' ORDER BY user_id ASC LIMIT 1;"))
+                    {
+                        object o = c2.ExecuteScalarAsync().GetAwaiter().GetResult();
+                        if (o != null && o != DBNull.Value) stdUserId = Convert.ToInt32(o);
+                    }
+
+                    using (NpgsqlCommand c3 = container.ConnectionFactory.CreateCommand(
+                        conn, "SELECT l.owner_id FROM public.listings l WHERE l.owner_id <> @aid ORDER BY l.owner_id ASC LIMIT 1;"))
+                    {
+                        c3.Parameters.Add("@aid", NpgsqlTypes.NpgsqlDbType.Integer).Value = adminId;
+                        object o = c3.ExecuteScalarAsync().GetAwaiter().GetResult();
+                        if (o != null && o != DBNull.Value) userWithListingId = Convert.ToInt32(o);
+                    }
+                }
+
+                if (adminId <= 0 || stdUserId <= 0)
+                {
+                    Console.Error.WriteLine("ADMIN USER SMOKE TEST: FAIL -> Aktif Admin veya standart kullanıcı bulunamadı.");
+                    return 1;
+                }
+
+                AdminUserRepository repo = container.AdminUserRepository;
+                string token = Guid.NewGuid().ToString("N").Substring(0, 10);
+                string email1 = "admin.user.smoke." + token + "@gaziden.test";
+                string email2 = "admin.user.smoke.upd." + token + "@gaziden.test";
+                string tempHash = container.PasswordHasher.HashPassword("GzAdmSmoke!" + token.Substring(0, 6) + "A1");
+
+                // 1. Geçici kullanıcı oluşturma (fn_assert_active_admin + INSERT)
+                tempUserId = repo.CreateUserAsync(adminId, "Admin", "TestUser", email1, "0534 111 22 33", UserRole.User, UserStatus.Active, tempHash)
+                    .GetAwaiter().GetResult();
+                if (tempUserId <= 0)
+                {
+                    Console.Error.WriteLine("ADMIN USER SMOKE TEST: FAIL -> 1. CreateUserAsync geçerli ID döndürmedi.");
+                    return 1;
+                }
+                Console.WriteLine("[ADMIN-USER] 1. Create Temp User        : PASS (user_id=" + tempUserId + ")");
+
+                // 2. Listeleme, filtreleme ve detay okuma
+                Tuple<AdminUserListSummary, List<AdminUserListItemModel>> listed = repo.GetUsersAsync(
+                    adminId,
+                    new AdminUserFilterCriteria { SearchQuery = email1, Role = UserRole.User, Status = UserStatus.Active })
+                    .GetAwaiter().GetResult();
+                AdminUserDetailModel detail = repo.GetUserDetailAsync(adminId, tempUserId).GetAwaiter().GetResult();
+                if (listed.Item2.Count != 1 || listed.Item2[0].UserId != tempUserId || detail == null || detail.User.UserId != tempUserId)
+                {
+                    Console.Error.WriteLine("ADMIN USER SMOKE TEST: FAIL -> 2. List/Filter/Detail doğrulaması başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[ADMIN-USER] 2. List / Filter / Detail  : PASS");
+
+                // 3. Kişisel bilgi güncelleme
+                bool updated = repo.UpdateUserProfileByAdminAsync(adminId, tempUserId, "Güncel", "TestUser", email2, "0534 999 88 77")
+                    .GetAwaiter().GetResult();
+                AdminUserDetailModel afterUpd = repo.GetUserDetailAsync(adminId, tempUserId).GetAwaiter().GetResult();
+                if (!updated || afterUpd == null || !string.Equals(afterUpd.User.Email, email2, StringComparison.Ordinal) || !afterUpd.User.UpdatedAt.HasValue)
+                {
+                    Console.Error.WriteLine("ADMIN USER SMOKE TEST: FAIL -> 3. UpdateUserProfileByAdminAsync başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[ADMIN-USER] 3. Update User Profile     : PASS (updated_at trigger OK)");
+
+                // 4. Mükerrer e-posta reddi (23505)
+                bool dupRejected = false;
+                try { repo.CreateUserAsync(adminId, "Dup", "User", email2, "0534 111 22 44", UserRole.User, UserStatus.Active, tempHash).GetAwaiter().GetResult(); }
+                catch (PostgresException pgEx) { dupRejected = pgEx.SqlState == "23505"; }
+                if (!dupRejected)
+                {
+                    Console.Error.WriteLine("ADMIN USER SMOKE TEST: FAIL -> 4. Mükerrer e-posta 23505 ile reddedilmedi.");
+                    return 1;
+                }
+                Console.WriteLine("[ADMIN-USER] 4. Duplicate Email 23505   : PASS");
+
+                // 5. Yetkisiz (User rolü) erişim reddi (42501)
+                bool unauthRejected = false;
+                try { repo.CreateUserAsync(stdUserId, "Hack", "User", "unauth." + token + "@gaziden.test", "0534 111 22 55", UserRole.User, UserStatus.Active, tempHash).GetAwaiter().GetResult(); }
+                catch (PostgresException pgEx) { unauthRejected = pgEx.SqlState == "42501"; }
+                if (!unauthRejected)
+                {
+                    Console.Error.WriteLine("ADMIN USER SMOKE TEST: FAIL -> 5. Standart kullanıcı yetki reddi (42501) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[ADMIN-USER] 5. Non-Admin Guard 42501   : PASS");
+
+                // 6. Rol ve durum SP'leri (sp_change_user_role, sp_change_user_status)
+                repo.ChangeUserRoleAsync(adminId, tempUserId, UserRole.Admin).GetAwaiter().GetResult();
+                repo.ChangeUserStatusAsync(adminId, tempUserId, UserStatus.Inactive).GetAwaiter().GetResult();
+                AdminUserDetailModel midState = repo.GetUserDetailAsync(adminId, tempUserId).GetAwaiter().GetResult();
+                repo.ChangeUserStatusAsync(adminId, tempUserId, UserStatus.Active).GetAwaiter().GetResult();
+                repo.ChangeUserRoleAsync(adminId, tempUserId, UserRole.User).GetAwaiter().GetResult();
+                if (midState == null || midState.User.Role != UserRole.Admin || midState.User.Status != UserStatus.Inactive)
+                {
+                    Console.Error.WriteLine("ADMIN USER SMOKE TEST: FAIL -> 6. Rol/durum SP geçişleri doğrulanamadı.");
+                    return 1;
+                }
+                Console.WriteLine("[ADMIN-USER] 6. Role & Status SPs       : PASS (User->Admin->User, Active->Inactive->Active)");
+
+                // 7. Kendi hesabına yönelik işlem koruması (P0001)
+                bool selfRoleBlocked = false, selfDeactBlocked = false, selfDelBlocked = false;
+                try { repo.ChangeUserRoleAsync(adminId, adminId, UserRole.User).GetAwaiter().GetResult(); }
+                catch (PostgresException pgEx) { selfRoleBlocked = pgEx.SqlState == "P0001"; }
+                try { repo.ChangeUserStatusAsync(adminId, adminId, UserStatus.Inactive).GetAwaiter().GetResult(); }
+                catch (PostgresException pgEx) { selfDeactBlocked = pgEx.SqlState == "P0001"; }
+                try { repo.DeleteUserAsync(adminId, adminId).GetAwaiter().GetResult(); }
+                catch (PostgresException pgEx) { selfDelBlocked = pgEx.SqlState == "P0001"; }
+                if (!selfRoleBlocked || !selfDeactBlocked || !selfDelBlocked)
+                {
+                    Console.Error.WriteLine("ADMIN USER SMOKE TEST: FAIL -> 7. Kendi hesabına yönelik koruma (P0001) başarısız.");
+                    return 1;
+                }
+                Console.WriteLine("[ADMIN-USER] 7. Self-Action Guards P0001: PASS (Role, Deactivate, Delete)");
+
+                // 8. İlanı olan kullanıcının silinmesinde FK RESTRICT (23503 / 23001)
+                if (userWithListingId > 0)
+                {
+                    bool fkBlocked = false;
+                    try { repo.DeleteUserAsync(adminId, userWithListingId).GetAwaiter().GetResult(); }
+                    catch (PostgresException pgEx) { fkBlocked = pgEx.SqlState == "23503" || pgEx.SqlState == "23001"; }
+                    if (!fkBlocked)
+                    {
+                        Console.Error.WriteLine("ADMIN USER SMOKE TEST: FAIL -> 8. İlanı olan kullanıcı silme FK RESTRICT ile engellenmedi.");
+                        return 1;
+                    }
+                    Console.WriteLine("[ADMIN-USER] 8. Delete FK RESTRICT      : PASS (user_id=" + userWithListingId + " korundu)");
+                }
+                else
+                {
+                    Console.WriteLine("[ADMIN-USER] 8. Delete FK RESTRICT      : SKIPPED (İlan sahibi başka kullanıcı yok)");
+                }
+
+                // 9. Son aktif Admin koruması notu
+                Console.WriteLine("[ADMIN-USER] 9. Last Active Admin Guard : SKIPPED (Mevcut seed Admin hesapları değiştirilmeden canlı simüle edilmez; Faz 5'te 740001 kilidi ile doğrulanmıştır)");
+
+                // 10. Geçici kullanıcıyı sp_delete_user ile silme ve temizlik doğrulaması
+                int deletedId = tempUserId;
+                repo.DeleteUserAsync(adminId, deletedId).GetAwaiter().GetResult();
+                tempUserId = 0;
+
+                AdminUserDetailModel afterDel = repo.GetUserDetailAsync(adminId, deletedId).GetAwaiter().GetResult();
+                if (afterDel != null)
+                {
+                    Console.Error.WriteLine("ADMIN USER SMOKE TEST: FAIL -> 10. Silinen geçici kullanıcı hâlâ okunabiliyor.");
+                    return 1;
+                }
+                Console.WriteLine("[ADMIN-USER] 10. Delete & Cleanup       : PASS (user_id=" + deletedId + " temizlendi)");
+                Console.WriteLine("ADMIN USER SMOKE TEST: PASS");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                DatabaseErrorInfo err = PostgresErrorTranslator.Translate(ex);
+                Console.Error.WriteLine("ADMIN USER SMOKE TEST: FAIL -> " + err.UserMessage);
+                return 1;
+            }
+            finally
+            {
+                if (tempUserId > 0 && container != null && adminId > 0)
+                {
+                    try
+                    {
+                        try { container.AdminUserRepository.ChangeUserRoleAsync(adminId, tempUserId, UserRole.User).GetAwaiter().GetResult(); } catch { }
+                        container.AdminUserRepository.DeleteUserAsync(adminId, tempUserId).GetAwaiter().GetResult();
+                        Console.WriteLine("[ADMIN-USER] Failsafe Cleanup           : Geçici user_id=" + tempUserId + " temizlendi.");
+                    }
+                    catch
+                    {
+                        Console.Error.WriteLine("[ADMIN-USER] Failsafe Cleanup WARN      : Geçici user_id=" + tempUserId + " otomatik temizlenemedi.");
+                    }
+                }
+
+                if (container != null)
+                {
+                    container.Dispose();
+                    Console.WriteLine("[ADMIN-USER] Resource Disposal          : Completed");
                 }
 
                 Console.Out.Flush();

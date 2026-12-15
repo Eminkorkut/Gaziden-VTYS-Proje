@@ -4,9 +4,13 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
+using Gaziden_VTYS_Proje.Security;
+using Gaziden_VTYS_Proje.Services;
 using Gaziden_VTYS_Proje.UI.Theme;
 
 namespace Gaziden_VTYS_Proje.UI.Controls.Admin
@@ -15,11 +19,22 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
     {
         private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
 
+        private readonly List<AdminUserListItemModel> _postgresUsers = new List<AdminUserListItemModel>();
+
         private PreviewAppContext _appContext;
         private SessionContext _sessionContext;
+        private AdminUserService _adminUserService;
+        private SessionManager _sessionManager;
+        private bool _isPostgresMode;
         private int _contextUserId;
         private bool _isInitializing;
         private bool _isModalOpen;
+        private bool _isMutationBusy;
+        private long _requestSequence;
+        private CancellationTokenSource _loadCts;
+        private CancellationTokenSource _mutationCts;
+
+        public event EventHandler SessionInvalidated;
 
         public UserManagementControl()
         {
@@ -30,6 +45,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             BrandVisualHelper.EnableDoubleBuffering(pnlFilterCard);
 
             PopulateFilterSelectors();
+            Disposed += UserManagementControl_Disposed;
         }
 
         private void ApplyTheme()
@@ -105,7 +121,16 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
-            if (!IsInDesignMode() && _appContext != null)
+            if (IsInDesignMode())
+            {
+                return;
+            }
+
+            if (_isPostgresMode)
+            {
+                TriggerPostgresRefresh();
+            }
+            else if (_appContext != null)
             {
                 RefreshData();
             }
@@ -116,10 +141,170 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             return LicenseManager.UsageMode == LicenseUsageMode.Designtime || DesignMode;
         }
 
+        public void SetPostgresServices(AdminUserService adminUserService, SessionManager sessionManager)
+        {
+            if (adminUserService == null) throw new ArgumentNullException("adminUserService");
+            if (sessionManager == null) throw new ArgumentNullException("sessionManager");
+
+            _adminUserService = adminUserService;
+            _sessionManager = sessionManager;
+            _isPostgresMode = true;
+            _appContext = null;
+            _sessionContext = sessionManager.CurrentSession;
+        }
+
+        public void CancelPendingOperations()
+        {
+            CancelTokenSourceSafely(_loadCts);
+            CancelTokenSourceSafely(_mutationCts);
+        }
+
+        public async Task RefreshPostgresAsync()
+        {
+            if (!_isPostgresMode || _adminUserService == null || IsDisposed)
+            {
+                return;
+            }
+
+            lblFilterError.Text = string.Empty;
+            AdminUserFilterCriteria criteria = BuildPostgresFilterCriteria();
+            string validationError = criteria.Validate();
+            if (validationError != null)
+            {
+                lblFilterError.Text = validationError;
+                return;
+            }
+
+            long mySeq = ++_requestSequence;
+            CancellationTokenSource cts = ReplaceCancellationSource(ref _loadCts);
+            SessionContext activeSession = _sessionManager != null ? _sessionManager.CurrentSession : null;
+            lblResultCount.Text = "Kullanıcılar yükleniyor...";
+
+            AdminUserListReadResult result = null;
+            try
+            {
+                result = await _adminUserService.GetUsersAsync(criteria, cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (IsDisposed || !IsHandleCreated || mySeq != _requestSequence ||
+                _sessionManager == null || !_sessionManager.IsSessionActive(activeSession))
+            {
+                return;
+            }
+
+            if (result == null || result.SessionInvalidated)
+            {
+                RaiseSessionInvalidated();
+                return;
+            }
+
+            if (!result.IsSuccess)
+            {
+                lblResultCount.Text = "Kullanıcılar yüklenemedi";
+                lblFilterError.Text = string.IsNullOrWhiteSpace(result.ErrorMessage)
+                    ? "Kullanıcı listesi yüklenirken bir hata oluştu."
+                    : result.ErrorMessage;
+                return;
+            }
+
+            _postgresUsers.Clear();
+            if (result.Users != null)
+            {
+                _postgresUsers.AddRange(result.Users);
+            }
+
+            AdminUserListSummary summary = result.Summary ?? new AdminUserListSummary();
+            lblTotalUsers.Text = summary.TotalUsers.ToString("N0", TrCulture);
+            lblStandardUsers.Text = summary.StandardUsers.ToString("N0", TrCulture);
+            lblAdminUsers.Text = summary.AdminUsers.ToString("N0", TrCulture);
+            lblInactiveUsers.Text = summary.InactiveUsers.ToString("N0", TrCulture);
+
+            lblResultCount.Text = string.Format(TrCulture, "{0} kullanıcı bulundu", _postgresUsers.Count);
+
+            if (_postgresUsers.Count == 0)
+            {
+                dgvUsers.Rows.Clear();
+                dgvUsers.Visible = false;
+                pnlEmptyState.Visible = true;
+                btnEmptyClear.Left = Math.Max(16, (pnlEmptyState.Width - btnEmptyClear.Width) / 2);
+                return;
+            }
+
+            pnlEmptyState.Visible = false;
+            dgvUsers.Visible = true;
+            PopulatePostgresGrid(_postgresUsers);
+        }
+
+        private async void TriggerPostgresRefresh()
+        {
+            await RefreshPostgresAsync();
+        }
+
+        private AdminUserFilterCriteria BuildPostgresFilterCriteria()
+        {
+            UserRole? role = null;
+            if (cmbRole.SelectedIndex == 1) role = UserRole.User;
+            else if (cmbRole.SelectedIndex == 2) role = UserRole.Admin;
+
+            UserStatus? status = null;
+            if (cmbStatus.SelectedIndex == 1) status = UserStatus.Active;
+            else if (cmbStatus.SelectedIndex == 2) status = UserStatus.Inactive;
+
+            AdminUserSortOption sort = AdminUserSortOption.Newest;
+            string selectedSort = cmbSort.SelectedItem as string;
+            switch (selectedSort)
+            {
+                case "En Eski Kullanıcılar": sort = AdminUserSortOption.Oldest; break;
+                case "Ad Soyad A–Z": sort = AdminUserSortOption.FullNameAsc; break;
+                case "Ad Soyad Z–A": sort = AdminUserSortOption.FullNameDesc; break;
+                case "İlan Sayısı Artan": sort = AdminUserSortOption.ListingCountAsc; break;
+                case "İlan Sayısı Azalan": sort = AdminUserSortOption.ListingCountDesc; break;
+            }
+
+            return new AdminUserFilterCriteria
+            {
+                SearchQuery = txtSearch.Text,
+                Role = role,
+                Status = status,
+                CreatedFrom = dtpStartDate.Checked ? dtpStartDate.Value.Date : (DateTime?)null,
+                CreatedTo = dtpEndDate.Checked ? dtpEndDate.Value.Date : (DateTime?)null,
+                SortBy = sort
+            };
+        }
+
+        private void PopulatePostgresGrid(List<AdminUserListItemModel> users)
+        {
+            dgvUsers.Rows.Clear();
+
+            for (int i = 0; i < users.Count; i++)
+            {
+                AdminUserListItemModel user = users[i];
+                int rowIndex = dgvUsers.Rows.Add(
+                    user.Initials,
+                    "#" + user.UserId.ToString(TrCulture),
+                    user.FullName,
+                    user.Email ?? string.Empty,
+                    user.Phone ?? string.Empty,
+                    user.Role.ToTurkishText(),
+                    user.Status.ToTurkishText(),
+                    user.TotalListings.ToString("N0", TrCulture),
+                    user.CreatedAt.ToLocalTime().ToString("dd.MM.yyyy", TrCulture));
+
+                dgvUsers.Rows[rowIndex].Tag = user.UserId;
+            }
+
+            dgvUsers.ClearSelection();
+        }
+
         public void SetContext(PreviewAppContext appContext, SessionContext sessionContext)
         {
             _appContext = appContext;
             _sessionContext = sessionContext;
+            _isPostgresMode = false;
 
             if (!IsInDesignMode() && _appContext != null)
             {
@@ -129,6 +314,12 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         public void RefreshData()
         {
+            if (_isPostgresMode)
+            {
+                TriggerPostgresRefresh();
+                return;
+            }
+
             if (_appContext == null || _appContext.UserStore == null)
             {
                 return;
@@ -177,7 +368,6 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
             IEnumerable<UserPreviewModel> query = allUsers;
 
-            // Genel arama (ID, ad, soyad, ad soyad, e-posta, telefon)
             string search = (txtSearch.Text ?? string.Empty).Trim();
             if (!string.IsNullOrEmpty(search))
             {
@@ -193,27 +383,12 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
                     (u.Phone ?? string.Empty).Replace(" ", string.Empty).IndexOf(search.Replace(" ", string.Empty), StringComparison.OrdinalIgnoreCase) >= 0);
             }
 
-            // Rol filtresi
-            if (cmbRole.SelectedIndex == 1)
-            {
-                query = query.Where(u => u.Role == UserRole.User);
-            }
-            else if (cmbRole.SelectedIndex == 2)
-            {
-                query = query.Where(u => u.Role == UserRole.Admin);
-            }
+            if (cmbRole.SelectedIndex == 1) query = query.Where(u => u.Role == UserRole.User);
+            else if (cmbRole.SelectedIndex == 2) query = query.Where(u => u.Role == UserRole.Admin);
 
-            // Hesap durumu filtresi
-            if (cmbStatus.SelectedIndex == 1)
-            {
-                query = query.Where(u => u.Status == UserStatus.Active);
-            }
-            else if (cmbStatus.SelectedIndex == 2)
-            {
-                query = query.Where(u => u.Status == UserStatus.Inactive);
-            }
+            if (cmbStatus.SelectedIndex == 1) query = query.Where(u => u.Status == UserStatus.Active);
+            else if (cmbStatus.SelectedIndex == 2) query = query.Where(u => u.Status == UserStatus.Inactive);
 
-            // Üyelik tarihi aralığı
             if (dtpStartDate.Checked)
             {
                 DateTime start = dtpStartDate.Value.Date;
@@ -226,7 +401,6 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
                 query = query.Where(u => u.CreatedAt.Date <= end);
             }
 
-            // Sıralama
             List<UserPreviewModel> sorted = ApplySorting(query).ToList();
 
             lblResultCount.Text = string.Format(TrCulture, "{0} kullanıcı bulundu", sorted.Count);
@@ -321,6 +495,36 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         private void ShowActionsMenuForUser(int userId, Point location)
         {
+            if (_isPostgresMode)
+            {
+                AdminUserListItemModel pgUser = _postgresUsers.FirstOrDefault(x => x.UserId == userId);
+                if (pgUser == null)
+                {
+                    return;
+                }
+
+                SessionContext active = _sessionManager != null ? _sessionManager.CurrentSession : null;
+                _contextUserId = userId;
+                bool isSelfPg = active != null && active.UserId == userId;
+                bool isActivePg = pgUser.Status == UserStatus.Active;
+
+                miChangeRole.Text = pgUser.Role == UserRole.Admin
+                    ? "Rolü Değiştir (Standart Kullanıcı Yap)"
+                    : "Rolü Değiştir (Yönetici Yap)";
+                miChangeRole.Enabled = !isSelfPg && !_isMutationBusy;
+
+                miDeactivate.Visible = isActivePg;
+                miDeactivate.Enabled = !isSelfPg && !_isMutationBusy;
+
+                miActivate.Visible = !isActivePg;
+                miActivate.Enabled = !_isMutationBusy;
+
+                miDelete.Enabled = !isSelfPg && !_isMutationBusy;
+
+                cmsUserActions.Show(dgvUsers, location);
+                return;
+            }
+
             if (_appContext == null)
             {
                 return;
@@ -354,7 +558,45 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         public void OpenCreateUserDialog()
         {
-            if (_isModalOpen || _appContext == null)
+            if (_isModalOpen)
+            {
+                return;
+            }
+
+            if (_isPostgresMode)
+            {
+                if (_adminUserService == null || _sessionManager == null) return;
+                _isModalOpen = true;
+                bool invalidated = false;
+                bool created = false;
+                try
+                {
+                    using (CreateUserForm form = new CreateUserForm(_adminUserService, _sessionManager))
+                    {
+                        DialogResult dr = form.ShowDialog(FindForm());
+                        invalidated = form.SessionInvalidated;
+                        created = dr == DialogResult.OK && form.CreatedUserId > 0;
+                    }
+                }
+                finally
+                {
+                    _isModalOpen = false;
+                }
+
+                if (invalidated)
+                {
+                    RaiseSessionInvalidated();
+                    return;
+                }
+
+                if (created)
+                {
+                    TriggerPostgresRefresh();
+                }
+                return;
+            }
+
+            if (_appContext == null)
             {
                 return;
             }
@@ -378,7 +620,45 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         public void OpenEditUserDialog(int userId)
         {
-            if (_isModalOpen || _appContext == null)
+            if (_isModalOpen)
+            {
+                return;
+            }
+
+            if (_isPostgresMode)
+            {
+                if (_adminUserService == null || _sessionManager == null) return;
+                _isModalOpen = true;
+                bool invalidated = false;
+                bool saved = false;
+                try
+                {
+                    using (EditUserForm form = new EditUserForm(_adminUserService, _sessionManager, userId))
+                    {
+                        DialogResult dr = form.ShowDialog(FindForm());
+                        invalidated = form.SessionInvalidated;
+                        saved = dr == DialogResult.OK && form.WasSaved;
+                    }
+                }
+                finally
+                {
+                    _isModalOpen = false;
+                }
+
+                if (invalidated)
+                {
+                    RaiseSessionInvalidated();
+                    return;
+                }
+
+                if (saved)
+                {
+                    TriggerPostgresRefresh();
+                }
+                return;
+            }
+
+            if (_appContext == null)
             {
                 return;
             }
@@ -408,7 +688,37 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         public void OpenUserDetailDialog(int userId)
         {
-            if (_isModalOpen || _appContext == null)
+            if (_isModalOpen)
+            {
+                return;
+            }
+
+            if (_isPostgresMode)
+            {
+                if (_adminUserService == null || _sessionManager == null) return;
+                _isModalOpen = true;
+                bool invalidated = false;
+                try
+                {
+                    using (UserDetailForm form = new UserDetailForm(_adminUserService, _sessionManager, userId))
+                    {
+                        form.ShowDialog(FindForm());
+                        invalidated = form.SessionInvalidated;
+                    }
+                }
+                finally
+                {
+                    _isModalOpen = false;
+                }
+
+                if (invalidated)
+                {
+                    RaiseSessionInvalidated();
+                }
+                return;
+            }
+
+            if (_appContext == null)
             {
                 return;
             }
@@ -431,6 +741,59 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             {
                 _isModalOpen = false;
             }
+        }
+
+        private async Task ExecutePostgresMutationAsync(Func<CancellationToken, Task<AdminUserMutationResult>> action, string fallbackError)
+        {
+            if (_isMutationBusy || _adminUserService == null)
+            {
+                return;
+            }
+
+            SessionContext activeSession = _sessionManager != null ? _sessionManager.CurrentSession : null;
+            _isMutationBusy = true;
+            UseWaitCursor = true;
+            if (_mutationCts == null || _mutationCts.IsCancellationRequested)
+            {
+                _mutationCts = new CancellationTokenSource();
+            }
+
+            AdminUserMutationResult result = null;
+            try
+            {
+                result = await action(_mutationCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            finally
+            {
+                _isMutationBusy = false;
+                if (!IsDisposed) UseWaitCursor = false;
+            }
+
+            if (IsDisposed || !IsHandleCreated) return;
+
+            if (result == null || result.SessionInvalidated ||
+                _sessionManager == null || !_sessionManager.IsSessionActive(activeSession))
+            {
+                RaiseSessionInvalidated();
+                return;
+            }
+
+            if (!result.IsSuccess)
+            {
+                MessageBox.Show(
+                    this,
+                    string.IsNullOrWhiteSpace(result.ErrorMessage) ? fallbackError : result.ErrorMessage,
+                    "Gaziden",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+
+            await RefreshPostgresAsync();
         }
 
         private void BtnCreateUser_Click(object sender, EventArgs e)
@@ -472,10 +835,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         private void DgvUsers_CellClick(object sender, DataGridViewCellEventArgs e)
         {
-            if (e.RowIndex < 0 || e.ColumnIndex < 0)
-            {
-                return;
-            }
+            if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
 
             if (dgvUsers.Columns[e.ColumnIndex].Name == "colActions")
             {
@@ -490,11 +850,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         private void DgvUsers_CellDoubleClick(object sender, DataGridViewCellEventArgs e)
         {
-            if (e.RowIndex < 0)
-            {
-                return;
-            }
-
+            if (e.RowIndex < 0) return;
             int userId;
             if (TryGetRowUserId(e.RowIndex, out userId))
             {
@@ -520,10 +876,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         private void DgvUsers_CellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
         {
-            if (e.RowIndex < 0 || e.ColumnIndex < 0 || e.Value == null)
-            {
-                return;
-            }
+            if (e.RowIndex < 0 || e.ColumnIndex < 0 || e.Value == null) return;
 
             string colName = dgvUsers.Columns[e.ColumnIndex].Name;
             string val = e.Value.ToString();
@@ -561,18 +914,34 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             OpenEditUserDialog(_contextUserId);
         }
 
-        private void MiChangeRole_Click(object sender, EventArgs e)
+        private async void MiChangeRole_Click(object sender, EventArgs e)
         {
-            if (_appContext == null)
+            if (_isPostgresMode)
             {
+                AdminUserListItemModel pgUser = _postgresUsers.FirstOrDefault(x => x.UserId == _contextUserId);
+                if (pgUser == null) return;
+
+                UserRole targetRolePg = pgUser.Role == UserRole.Admin ? UserRole.User : UserRole.Admin;
+                string promptPg = string.Format(
+                    TrCulture,
+                    "{0} (#{1}) kullanıcısının rolünü '{2}' konumundan '{3}' konumuna değiştirmek istediğinizden emin misiniz?",
+                    pgUser.FullName,
+                    pgUser.UserId,
+                    pgUser.Role.ToTurkishText(),
+                    targetRolePg.ToTurkishText());
+
+                if (MessageBox.Show(this, promptPg, "Gaziden - Rol Değişikliği Onayı", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                {
+                    return;
+                }
+
+                await ExecutePostgresMutationAsync(ct => _adminUserService.ChangeRoleAsync(_contextUserId, targetRolePg, ct), "Rol değiştirilemedi.");
                 return;
             }
 
+            if (_appContext == null) return;
             UserPreviewModel user = _appContext.UserStore.GetById(_contextUserId);
-            if (user == null)
-            {
-                return;
-            }
+            if (user == null) return;
 
             UserRole targetRole = user.Role == UserRole.Admin ? UserRole.User : UserRole.Admin;
             string prompt = string.Format(
@@ -583,14 +952,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
                 user.Role.ToTurkishText(),
                 targetRole.ToTurkishText());
 
-            DialogResult confirm = MessageBox.Show(
-                prompt,
-                "Gaziden - Rol Değişikliği Onayı",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question,
-                MessageBoxDefaultButton.Button2);
-
-            if (confirm != DialogResult.Yes)
+            if (MessageBox.Show(prompt, "Gaziden - Rol Değişikliği Onayı", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             {
                 return;
             }
@@ -605,27 +967,38 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             RefreshData();
         }
 
-        private void MiDeactivate_Click(object sender, EventArgs e)
+        private async void MiDeactivate_Click(object sender, EventArgs e)
         {
-            if (_appContext == null)
+            if (_isPostgresMode)
             {
+                AdminUserListItemModel pgUser = _postgresUsers.FirstOrDefault(x => x.UserId == _contextUserId);
+                if (pgUser == null) return;
+
+                if (MessageBox.Show(
+                    this,
+                    string.Format(TrCulture, "{0} (#{1}) hesabını pasifleştirmek istediğinizden emin misiniz?\n\nPasifleştirilen kullanıcının ilanları silinmez ancak aktif satış listesinde gizlenir.", pgUser.FullName, pgUser.UserId),
+                    "Gaziden - Hesap Pasifleştirme Onayı",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                {
+                    return;
+                }
+
+                await ExecutePostgresMutationAsync(ct => _adminUserService.ChangeStatusAsync(_contextUserId, UserStatus.Inactive, ct), "Hesap pasifleştirilemedi.");
                 return;
             }
 
+            if (_appContext == null) return;
             UserPreviewModel user = _appContext.UserStore.GetById(_contextUserId);
-            if (user == null)
-            {
-                return;
-            }
+            if (user == null) return;
 
-            DialogResult confirm = MessageBox.Show(
+            if (MessageBox.Show(
                 string.Format(TrCulture, "{0} (#{1}) hesabını pasifleştirmek istediğinizden emin misiniz?\n\nPasifleştirilen kullanıcının ilanları silinmez ancak aktif satış listesinde gizlenir.", user.FullName, user.Id),
                 "Gaziden - Hesap Pasifleştirme Onayı",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning,
-                MessageBoxDefaultButton.Button2);
-
-            if (confirm != DialogResult.Yes)
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             {
                 return;
             }
@@ -640,12 +1013,15 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             RefreshData();
         }
 
-        private void MiActivate_Click(object sender, EventArgs e)
+        private async void MiActivate_Click(object sender, EventArgs e)
         {
-            if (_appContext == null)
+            if (_isPostgresMode)
             {
+                await ExecutePostgresMutationAsync(ct => _adminUserService.ChangeStatusAsync(_contextUserId, UserStatus.Active, ct), "Hesap etkinleştirilemedi.");
                 return;
             }
+
+            if (_appContext == null) return;
 
             string errorMessage;
             if (!_appContext.UserStore.ChangeStatus(_sessionContext, _contextUserId, UserStatus.Active, out errorMessage))
@@ -657,27 +1033,38 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             RefreshData();
         }
 
-        private void MiDelete_Click(object sender, EventArgs e)
+        private async void MiDelete_Click(object sender, EventArgs e)
         {
-            if (_appContext == null)
+            if (_isPostgresMode)
             {
+                AdminUserListItemModel pgUser = _postgresUsers.FirstOrDefault(x => x.UserId == _contextUserId);
+                if (pgUser == null) return;
+
+                if (MessageBox.Show(
+                    this,
+                    string.Format(TrCulture, "{0} (#{1}) kullanıcısını kalıcı olarak silmek istediğinizden emin misiniz?\n\nNot: İlanı veya moderasyon geçmişi bulunan kullanıcılar veri bütünlüğü gereği silinemez.", pgUser.FullName, pgUser.UserId),
+                    "Gaziden - Kullanıcı Silme Onayı",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                {
+                    return;
+                }
+
+                await ExecutePostgresMutationAsync(ct => _adminUserService.DeleteUserAsync(_contextUserId, ct), "Kullanıcı silinemedi.");
                 return;
             }
 
+            if (_appContext == null) return;
             UserPreviewModel user = _appContext.UserStore.GetById(_contextUserId);
-            if (user == null)
-            {
-                return;
-            }
+            if (user == null) return;
 
-            DialogResult confirm = MessageBox.Show(
+            if (MessageBox.Show(
                 string.Format(TrCulture, "{0} (#{1}) kullanıcısını kalıcı olarak silmek istediğinizden emin misiniz?\n\nBu işlem geri alınamaz.", user.FullName, user.Id),
                 "Gaziden - Kullanıcı Silme Onayı",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning,
-                MessageBoxDefaultButton.Button2);
-
-            if (confirm != DialogResult.Yes)
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             {
                 return;
             }
@@ -692,29 +1079,48 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             RefreshData();
         }
 
+        private void RaiseSessionInvalidated()
+        {
+            EventHandler handler = SessionInvalidated;
+            if (handler != null) handler(this, EventArgs.Empty);
+        }
+
+        private static CancellationTokenSource ReplaceCancellationSource(ref CancellationTokenSource field)
+        {
+            CancellationTokenSource previous = field;
+            CancellationTokenSource next = new CancellationTokenSource();
+            field = next;
+            CancelTokenSourceSafely(previous);
+            return next;
+        }
+
+        private static void CancelTokenSourceSafely(CancellationTokenSource cts)
+        {
+            if (cts == null) return;
+            try
+            {
+                if (!cts.IsCancellationRequested) cts.Cancel();
+            }
+            catch (ObjectDisposedException) { }
+        }
+
+        private void UserManagementControl_Disposed(object sender, EventArgs e)
+        {
+            CancelPendingOperations();
+            if (_loadCts != null) { _loadCts.Dispose(); _loadCts = null; }
+            if (_mutationCts != null) { _mutationCts.Dispose(); _mutationCts = null; }
+        }
+
         private void StatIcon_Paint(object sender, PaintEventArgs e)
         {
             Panel p = sender as Panel;
-            if (p == null)
-            {
-                return;
-            }
-
+            if (p == null) return;
             string key = p.Tag as string;
-            if (string.IsNullOrEmpty(key))
-            {
-                return;
-            }
+            if (string.IsNullOrEmpty(key)) return;
 
             Color color = AppTheme.Dark;
-            if (key == "shield")
-            {
-                color = AppTheme.Success;
-            }
-            else if (key == "dashboard")
-            {
-                color = AppTheme.TextSecondary;
-            }
+            if (key == "shield") color = AppTheme.Success;
+            else if (key == "dashboard") color = AppTheme.TextSecondary;
 
             BrandVisualHelper.DrawNavigationIcon(e.Graphics, new Rectangle(2, 2, p.Width - 4, p.Height - 4), key, color);
         }

@@ -251,6 +251,11 @@ namespace Gaziden_VTYS_Proje
             {
                 _dashboardControl.CancelPendingOperations();
             }
+
+            if (_userManagementControl != null && !_userManagementControl.IsDisposed)
+            {
+                _userManagementControl.CancelPendingOperations();
+            }
         }
 
         private void AdminForm_FormClosing(object sender, FormClosingEventArgs e)
@@ -349,25 +354,49 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToUserManagement()
         {
-            if (_isPostgresMode)
-            {
-                ShowPlannedModuleMessage("Kullanıcı Yönetimi ekranının gerçek PostgreSQL entegrasyonu Faz 6.5.3 kapsamında etkinleştirilecektir. Gerçek yönetici oturumu ile bellek içi önizleme verileri karıştırılmamaktadır.");
-                return;
-            }
-
+            bool createdNow = false;
             if (_userManagementControl == null || _userManagementControl.IsDisposed)
             {
                 _userManagementControl = new UserManagementControl();
                 _userManagementControl.Dock = DockStyle.Fill;
-                _userManagementControl.SetContext(_appContext, _sessionContext);
+                if (_isPostgresMode)
+                {
+                    _userManagementControl.SetPostgresServices(
+                        _serviceContainer.AdminUserService,
+                        _serviceContainer.SessionManager);
+                    _userManagementControl.SessionInvalidated += UserManagement_SessionInvalidated;
+                }
+                else
+                {
+                    _userManagementControl.SetContext(_appContext, _sessionContext);
+                }
+                createdNow = true;
             }
-            else
+            else if (!_isPostgresMode)
             {
                 _userManagementControl.RefreshData();
             }
 
             ShowContentControl(_userManagementControl);
             SetActiveNavigationButton(btnUserManagement);
+
+            if (_isPostgresMode && !createdNow)
+            {
+                TriggerUserManagementRefreshAsync();
+            }
+        }
+
+        private async void TriggerUserManagementRefreshAsync()
+        {
+            if (_userManagementControl != null && !_userManagementControl.IsDisposed)
+            {
+                await _userManagementControl.RefreshPostgresAsync();
+            }
+        }
+
+        private void UserManagement_SessionInvalidated(object sender, EventArgs e)
+        {
+            HandleSessionInvalidated();
         }
 
         public void NavigateToListingManagement()
@@ -572,6 +601,8 @@ namespace Gaziden_VTYS_Proje
 
             if (_userManagementControl != null)
             {
+                _userManagementControl.CancelPendingOperations();
+                _userManagementControl.SessionInvalidated -= UserManagement_SessionInvalidated;
                 if (!_userManagementControl.IsDisposed)
                 {
                     _userManagementControl.Dispose();

@@ -60,3 +60,45 @@ Aşağıdaki senaryolar kullanıcı tarafından canlı WinForms uygulamasında d
 #### C. Sonraki Fazlara Bırakılan Kapsam
 - `Kullanıcı Yönetimi` (6.5.3), `İlan Yönetimi & Moderasyon` (6.5.4), `Taşıt Kataloğu` (6.5.5) ve `15 Rapor Fonksiyonu` (6.5.6) PostgreSQL entegrasyonları.
 - Aktif Admin hesabının çalışma sırasında pasifleştirilmesi ve rolünün `User`'a düşürülmesi senaryolarının canlı doğrulaması ile kapsamlı Admin regresyon testleri: **Faz 6.5.7** kapsamına bırakılmıştır.
+
+---
+
+## Faz 6.5.3 — PostgreSQL Admin Kullanıcı Yönetimi
+
+### 1. Yeni Backend Bileşenleri
+- **Modeller (`Models/AdminUserModels.cs`):** `AdminUserSortOption`, `AdminUserFilterCriteria`, `AdminUserListItemModel` (`password_hash` kesinlikle yok), `AdminUserListSummary`, `AdminUserListReadResult`, `AdminUserListingSummaryItem`, `AdminUserDetailModel`, `AdminUserDetailReadResult`, `AdminCreateUserRequest`, `AdminUpdateUserRequest`, `AdminUserMutationResult`.
+- **Repository (`Data/Postgres/AdminUserRepository.cs`):**
+  - `GetUsersAsync`: Tek `RepeatableRead` transaction içinde `fn_assert_active_admin`, özet sayım (`users`) ve parametreli filtre/sıralamalı `vw_user_listing_statistics JOIN users` sorgusu (N+1 yok, `password_hash` yok).
+  - `GetUserDetailAsync`: `fn_assert_active_admin` + `vw_user_listing_statistics JOIN users` + `vw_listing_details WHERE owner_id = @id` (`BYTEA` yok).
+  - `CreateUserAsync` ve `UpdateUserProfileByAdminAsync`: Aynı `ReadCommitted` transaction içinde `fn_assert_active_admin` doğrulaması ile doğrudan `INSERT`/`UPDATE`.
+  - `ChangeUserRoleAsync` (`sp_change_user_role`), `ChangeUserStatusAsync` (`sp_change_user_status`), `DeleteUserAsync` (`sp_delete_user`).
+- **Servis (`Services/AdminUserService.cs`):** `RequireAdminSession` + canlı `ValidateCurrentSessionAsync` + `SessionId` kontrolü + mevcut `PasswordHasher` (PBKDF2-HMAC-SHA256 600k, `Task.Run`) + `PostgresErrorTranslator`. Yönetici kendi profilini güncellerse `SessionManager.RefreshCurrentSessionProfile` ile `AdminForm` başlığı anında senkronize edilir. `AppServiceContainer.AdminUserRepository` ve `AppServiceContainer.AdminUserService` bağlandı.
+
+### 2. UI Entegrasyonu
+- **`UserManagementControl`**, **`CreateUserForm`** (PostgreSQL modunda başlangıç şifresi + şifre tekrar + göster kutusu), **`EditUserForm`**, **`UserDetailForm`** ve **`AdminForm.NavigateToUserManagement()`** gerçek PostgreSQL verilerine bağlandı. Mock constructor ve setter sözleşmeleri korundu.
+- İlanı veya moderasyon geçmişi bulunan kullanıcıların silinmesinde PostgreSQL `ON DELETE RESTRICT` (`fk_listings_owner`, `fk_moderation_history_admin`) korunur ve kullanıcıya güvenli Türkçe mesaj gösterilir.
+
+### 3. Kontrollü Native Smoke Testi (Opt-In)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File database\setup\test_admin_user_smoke.ps1 -Configuration Release -AllowWrite
+```
+
+- Varsayılan olarak `-AllowWrite` olmadan çalışmaz; mevcut seed hesaplarına dokunmaz; geçici kullanıcı fixture'ı `finally` içinde garantili temizlenir.
+- PowerShell başlatıcısı saf 7-bit ASCII olarak kaydedilmiştir (`0` non-ASCII byte, `0` parser hatası).
+- **Son aktif Admin senaryosu notu:** Mevcut seed Admin hesapları değiştirilmeden canlı ortamda tek-admin durumu simüle edilmediğinden smoke test içinde `SKIPPED` olarak raporlanır (Faz 5 otomatik SQL ve eşzamanlılık testlerinde `740001` kilidi ile doğrulanmıştır).
+
+### 4. Doğrulama Sonuçları (Faz 6.5.3)
+
+#### A. Doğrulanmış Native ve Otomatik Test Sonuçları
+- **`test_admin_user_smoke.ps1 -Configuration Release -AllowWrite`:** **PASS** (`9 PASS, 1 SKIPPED`, `Process Exit Code: 0`)
+  - Geçici kullanıcı oluşturma (`user_id = 126`), listeleme/filtre/detay, kişisel bilgi güncelleme (`updated_at`), mükerrer e-posta `23505`, standart kullanıcı yetki reddi `42501`, `sp_change_user_role` / `sp_change_user_status`, self-action guard `P0001`, ilanlı kullanıcıda `sp_delete_user` FK RESTRICT ve geçici kullanıcı `126` temizliği: **9/9 PASS**
+  - Son aktif Admin koruması (`9. Last Active Admin Guard`): **SKIPPED** (mevcut seed Admin hesapları değiştirilmeden canlı ortamda tek-admin durumu simüle edilmedi; kural Faz 5 otomatik SQL ve eşzamanlılık testlerinde `pg_advisory_xact_lock(740001)` ile doğrulanmıştır)
+  - `Resource Disposal`: **Completed**
+- **Hedefli çevrimdışı testler:** **7/7 PASS**
+- **Debug ve Release MSBuild:** `0` hata, `0` uyarı
+
+#### B. Kullanıcı Tarafından Onaylanan Manuel WinForms Testleri
+Aşağıdaki senaryolar kullanıcı tarafından canlı WinForms uygulamasında doğrulanmış ve onaylanmıştır:
+- `Kullanıcı Yönetimi` ekranında kullanıcı oluşturma, detay görüntüleme, kişisel bilgi düzenleme ve silme (CRUD).
+- Rol değiştirme ve hesap pasifleştirme/aktifleştirme işlemleri.
