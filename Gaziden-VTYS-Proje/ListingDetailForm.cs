@@ -26,10 +26,13 @@ namespace Gaziden_VTYS_Proje
         private SessionContext _viewerSession;
         private ListingService _listingService;
         private FavoriteService _favoriteService;
+        private AdminListingService _adminListingService;
         private SessionManager _sessionManager;
         private bool _isPostgresMode;
         private bool _isOwnerDetailAccess;
+        private bool _isAdminPostgresMode;
         private int _postgresListingId;
+        private List<ModerationHistoryEntryModel> _moderationHistory;
         private bool _ownsGalleryImages;
         private bool _isFavoriteMutationBusy;
         private CancellationTokenSource _loadCts;
@@ -167,6 +170,36 @@ namespace Gaziden_VTYS_Proje
             FormClosing += ListingDetailForm_FormClosing;
         }
 
+        public ListingDetailForm(
+            AdminListingService adminListingService,
+            SessionManager sessionManager,
+            int listingId)
+            : this()
+        {
+            if (adminListingService == null)
+            {
+                throw new ArgumentNullException("adminListingService");
+            }
+
+            if (sessionManager == null)
+            {
+                throw new ArgumentNullException("sessionManager");
+            }
+
+            _adminListingService = adminListingService;
+            _sessionManager = sessionManager;
+            _isPostgresMode = true;
+            _isAdminPostgresMode = true;
+            _postgresListingId = listingId;
+            _ownsGalleryImages = true;
+            _viewerSession = sessionManager.CurrentSession;
+            _currentUserId = _viewerSession != null ? _viewerSession.UserId : 0;
+
+            lblListingTitle.Text = "İlan detayları yükleniyor...";
+            Shown += ListingDetailForm_Shown;
+            FormClosing += ListingDetailForm_FormClosing;
+        }
+
         private async void ListingDetailForm_Shown(object sender, EventArgs e)
         {
             if (!_isPostgresMode || IsInDesignMode())
@@ -182,6 +215,76 @@ namespace Gaziden_VTYS_Proje
             CancellationTokenSource cts = new CancellationTokenSource();
             _loadCts = cts;
             UseWaitCursor = true;
+
+            if (_isAdminPostgresMode)
+            {
+                AdminListingDetailReadResult adminResult = null;
+                try
+                {
+                    adminResult = await _adminListingService.GetListingDetailAsync(_postgresListingId, cts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                finally
+                {
+                    if (!IsDisposed)
+                    {
+                        UseWaitCursor = false;
+                    }
+                }
+
+                if (IsDisposed || !IsHandleCreated)
+                {
+                    if (adminResult != null)
+                    {
+                        adminResult.DisposeOwnedImages();
+                    }
+                    return;
+                }
+
+                if (adminResult == null || adminResult.SessionInvalidated)
+                {
+                    if (adminResult != null)
+                    {
+                        adminResult.DisposeOwnedImages();
+                    }
+
+                    SessionInvalidated = true;
+                    MessageBox.Show(
+                        this,
+                        adminResult != null && !string.IsNullOrWhiteSpace(adminResult.ErrorMessage)
+                            ? adminResult.ErrorMessage
+                            : "Yönetici oturumunuz geçersiz hale geldi. Lütfen tekrar giriş yapın.",
+                        "Gaziden — Oturum",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                    Close();
+                    return;
+                }
+
+                if (!adminResult.IsSuccess || adminResult.Detail == null)
+                {
+                    adminResult.DisposeOwnedImages();
+                    MessageBox.Show(
+                        this,
+                        string.IsNullOrWhiteSpace(adminResult.ErrorMessage)
+                            ? "Seçilen ilan bulunamadı."
+                            : adminResult.ErrorMessage,
+                        "Gaziden",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                    Close();
+                    return;
+                }
+
+                _moderationHistory = adminResult.ModerationHistory;
+                DisposeOwnedGalleryImages();
+                BindDetail(adminResult.Detail);
+                AppendModerationHistoryToDescription();
+                return;
+            }
 
             ListingDetailReadResult result = null;
             try
@@ -468,6 +571,42 @@ namespace Gaziden_VTYS_Proje
             UpdateFavoriteButtonState();
         }
 
+        private void AppendModerationHistoryToDescription()
+        {
+            if (!_isAdminPostgresMode || _moderationHistory == null || _moderationHistory.Count == 0)
+            {
+                return;
+            }
+
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            sb.Append(txtDescription.Text ?? string.Empty);
+            sb.AppendLine();
+            sb.AppendLine();
+            sb.AppendLine("— Moderasyon Geçmişi —");
+
+            for (int i = 0; i < _moderationHistory.Count; i++)
+            {
+                ModerationHistoryEntryModel entry = _moderationHistory[i];
+                string actionLabel = string.Equals(entry.ActionType, "Restrict", StringComparison.OrdinalIgnoreCase)
+                    ? "Kısıtlama Uygulandı"
+                    : "Kısıtlama Kaldırıldı";
+                string dateText = entry.CreatedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm", TrCulture);
+                string reasonPart = string.IsNullOrWhiteSpace(entry.Reason) ? string.Empty : (" | Neden: " + entry.Reason);
+                string notePart = string.IsNullOrWhiteSpace(entry.Note) ? string.Empty : (" | Not: " + entry.Note);
+                sb.AppendFormat(
+                    TrCulture,
+                    "• [{0}] {1} (Yönetici: {2} #{3}){4}{5}\r\n",
+                    dateText,
+                    actionLabel,
+                    string.IsNullOrWhiteSpace(entry.AdminFullName) ? "Yönetici" : entry.AdminFullName,
+                    entry.AdminId,
+                    reasonPart,
+                    notePart);
+            }
+
+            txtDescription.Text = sb.ToString().TrimEnd();
+        }
+
         private void UpdateStatusBadge(ListingPreviewModel preview)
         {
             if (_lblListingStatus == null || preview == null)
@@ -498,8 +637,17 @@ namespace Gaziden_VTYS_Proje
 
             if (isAdminReview)
             {
-                UserPreviewModel seller = ResolveLiveSellerProfile();
-                string sellerStatus = seller != null ? seller.Status.ToTurkishText() : "Bilinmiyor";
+                string sellerStatus;
+                if (_isAdminPostgresMode && _detail != null)
+                {
+                    sellerStatus = _detail.SellerStatus.ToTurkishText();
+                }
+                else
+                {
+                    UserPreviewModel seller = ResolveLiveSellerProfile();
+                    sellerStatus = seller != null ? seller.Status.ToTurkishText() : "Bilinmiyor";
+                }
+
                 _lblListingStatus.Text = string.Format(
                     TrCulture,
                     "Durum: {0}  •  Satıcı #{1} ({2})  •  Moderasyon: Normal",

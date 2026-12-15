@@ -46,6 +46,8 @@ namespace Gaziden_VTYS_Proje
         private readonly int _editingListingId;
         private readonly SessionContext _actingSession;
         private readonly InMemoryUserStore _adminUserStore;
+        private readonly AdminListingService _adminListingService;
+        private readonly bool _isAdminPostgresMode;
         private ListingStatus _editingStatus = ListingStatus.Active;
         private EditSnapshot _originalSnapshot;
         private DateTimeOffset? _expectedUpdatedAt;
@@ -90,6 +92,28 @@ namespace Gaziden_VTYS_Proje
             ApplyEditModeChrome();
         }
 
+        public EditListingForm(
+            CatalogService catalogService,
+            AdminListingService adminListingService,
+            SessionManager sessionManager,
+            int listingId)
+            : base(catalogService, sessionManager)
+        {
+            if (adminListingService == null)
+            {
+                throw new ArgumentNullException("adminListingService");
+            }
+
+            EditorMode = ListingEditorMode.Edit;
+            _adminListingService = adminListingService;
+            _isAdminPostgresMode = true;
+            _editingListingId = listingId;
+            _loadedSuccessfully = true;
+
+            InitializeEditComponents();
+            ApplyEditModeChrome();
+        }
+
         protected override async Task OnPostgresFormShownAsync()
         {
             await LoadExistingListingPostgresAsync();
@@ -104,7 +128,9 @@ namespace Gaziden_VTYS_Proje
             ListingForEditReadResult editResult;
             try
             {
-                editResult = await _listingService.GetMyListingForEditAsync(_editingListingId, cts.Token);
+                editResult = _isAdminPostgresMode
+                    ? await _adminListingService.GetListingForEditAsync(_editingListingId, cts.Token)
+                    : await _listingService.GetMyListingForEditAsync(_editingListingId, cts.Token);
             }
             catch (OperationCanceledException)
             {
@@ -990,12 +1016,19 @@ namespace Gaziden_VTYS_Proje
             ListingMutationResult result;
             try
             {
-                result = await _listingService.UpdateListingAsync(
-                    _editingListingId,
-                    _expectedUpdatedAt,
-                    _draft,
-                    replaceImages,
-                    cts.Token);
+                result = _isAdminPostgresMode
+                    ? await _adminListingService.UpdateListingAsync(
+                        _editingListingId,
+                        _expectedUpdatedAt,
+                        _draft,
+                        replaceImages,
+                        cts.Token)
+                    : await _listingService.UpdateListingAsync(
+                        _editingListingId,
+                        _expectedUpdatedAt,
+                        _draft,
+                        replaceImages,
+                        cts.Token);
             }
             finally
             {

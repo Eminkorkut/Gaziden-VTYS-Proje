@@ -102,3 +102,55 @@ powershell -ExecutionPolicy Bypass -File database\setup\test_admin_user_smoke.ps
 Aşağıdaki senaryolar kullanıcı tarafından canlı WinForms uygulamasında doğrulanmış ve onaylanmıştır:
 - `Kullanıcı Yönetimi` ekranında kullanıcı oluşturma, detay görüntüleme, kişisel bilgi düzenleme ve silme (CRUD).
 - Rol değiştirme ve hesap pasifleştirme/aktifleştirme işlemleri.
+
+---
+
+## Faz 6.5.4 — PostgreSQL Admin İlan Yönetimi ve Moderasyon
+
+### Eklenen / Güncellenen Bileşenler
+
+- `Models/AdminListingModels.cs` — Filtre kriterleri, sıralama seçenekleri, özet istatistik modeli (`AdminListingSummary`), ilan satır modeli (`AdminListingItemModel`), moderasyon geçmişi modeli (`ModerationHistoryEntryModel`) ve sonuç sınıfları.
+- `Data/Postgres/AdminListingRepository.cs` — Mevcut `DbConnectionFactory` havuzu üzerinden `vw_listing_details`, `vw_restricted_listings`, `vw_listing_favorite_counts`, `moderation_history`, `listing_images`, `brands`, `vehicle_models`, `cities` ile `sp_update_listing`, `sp_delete_listing`, `sp_restrict_listing`, `sp_remove_listing_restriction` ve `fn_assert_active_admin` entegrasyonu.
+- `Services/AdminListingService.cs` — `RequireAdminSession`, canlı `ValidateCurrentSessionAsync`, `SessionId` doğrulaması, UI thread dışında kapak/galeri bitmap çözümleme, satılmış ilan düzenleme/kısıtlama koruması, moderasyon nedeni/not doğrulaması ve `PostgresErrorTranslator` entegrasyonu.
+- `Services/AppServiceContainer.cs` — `AdminListingRepository` ve `AdminListingService` kaydı.
+- `UI/Controls/Admin/ListingManagementControl.cs` — PostgreSQL modunda canlı özet kartları, 5 durum sekmesi, PostgreSQL tabanlı marka/model/şehir filtreleri (`MockVehicleCatalog` kullanılmadan), toplu kapak görseli yükleme ve `Bitmap.Dispose()` yaşam döngüsü, ilan detayı, ilan düzenleme, satıcı detayı (`UserDetailForm`), kısıtlama (`ListingModerationForm`), kısıtlama kaldırma ve silme aksiyonları.
+- `ListingDetailForm.cs` — `ListingDetailForm(AdminListingService, SessionManager, int listingId)` yönetici inceleme overload'ı (görünürlük/sahiplik kısıtı olmadan tam detay, galeri ve moderasyon geçmişi özeti).
+- `EditListingForm.cs` ve `CreateListingForm.cs` — `EditListingForm(CatalogService, AdminListingService, SessionManager, int listingId)` yönetici düzenleme overload'ı (optimistic concurrency `40001` ve pasif katalog koruması).
+- `AdminForm.cs` — `NavigateToListingManagement()` PostgreSQL modunda etkinleştirildi; `SessionInvalidated` ve `CancelPendingOperations()` bağlandı.
+
+### Doğrulanmış Test Sonuçları (Faz 6.5.4)
+
+#### 1. Native PostgreSQL Smoke Testi (Kullanıcı Tarafından Doğrulandı)
+
+Komut:
+```powershell
+powershell -ExecutionPolicy Bypass -File database\setup\test_admin_listing_smoke.ps1 -Configuration Release -AllowWrite
+```
+
+- **Sonuç:** `9/9 PASS`, `Process Exit Code: 0`
+- **Test kapsamı:**
+  1. İlan listeleme, PostgreSQL marka/model/şehir filtreleri ve toplu kapak görseli.
+  2. Yönetici ilan detayı ve tam fotoğraf galerisi.
+  3. Yönetici ilan güncelleme (`sp_update_listing`) ve bayat zaman damgası optimistic concurrency (`SQLSTATE 40001`).
+  4. İlan kısıtlama (`sp_restrict_listing`) ve görünürlük düşüşü.
+  5. Mükerrer kısıtlama reddi (`SQLSTATE P0001`).
+  6. Kısıtlama kaldırma (`sp_remove_listing_restriction`) ve `listings.status` değerinin korunması.
+  7. `moderation_history` kronolojik doğrulaması.
+  8. Standart kullanıcı ile `SQLSTATE 42501` reddi ve oturumsuz servis reddi.
+  9. Yönetici ilan silme (`sp_delete_listing`) ve geçici ilan temizliği (`listing_id = 1080` başarıyla temizlendi; seed ilanlarına dokunulmadı).
+
+#### 2. Çevrimdışı Testler ve Derleme
+
+- **Debug & Release MSBuild:** `0` hata, `0` uyarı.
+- **Çevrimdışı testler:** `15/15 PASS` (filtre doğrulama, servis oturum/rol/moderasyon kuralları, paylaşılan form overload'ları, `MockVehicleCatalog` temizliği, saf 7-bit ASCII ve PowerShell 5.1 parser kontrolü).
+
+#### 3. Kullanıcı Onaylı Manuel WinForms Testleri
+
+- Yönetici ilan yönetimi ekranında ilan detayı ve fotoğraf galerisinin görüntülenmesi.
+- İlan düzenleme ve kaydetme akışı.
+- İlan kısıtlama ve moderasyon geçmişinin doğrulanması.
+- İlan silme işlemi.
+
+#### 4. Sonraki Faza Bırakılan Kapsam
+
+- Eşzamanlı moderasyon ve kapsamlı admin regresyon kontrolleri **Faz 6.5.7** kapsamına bırakılmıştır.

@@ -256,6 +256,11 @@ namespace Gaziden_VTYS_Proje
             {
                 _userManagementControl.CancelPendingOperations();
             }
+
+            if (_listingManagementControl != null && !_listingManagementControl.IsDisposed)
+            {
+                _listingManagementControl.CancelPendingOperations();
+            }
         }
 
         private void AdminForm_FormClosing(object sender, FormClosingEventArgs e)
@@ -401,25 +406,51 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToListingManagement()
         {
-            if (_isPostgresMode)
-            {
-                ShowPlannedModuleMessage("İlan Yönetimi ve Moderasyon ekranının gerçek PostgreSQL entegrasyonu Faz 6.5.4 kapsamında etkinleştirilecektir. Gerçek yönetici oturumu ile bellek içi önizleme verileri karıştırılmamaktadır.");
-                return;
-            }
-
+            bool createdNow = false;
             if (_listingManagementControl == null || _listingManagementControl.IsDisposed)
             {
                 _listingManagementControl = new ListingManagementControl();
                 _listingManagementControl.Dock = DockStyle.Fill;
-                _listingManagementControl.SetContext(_appContext, _sessionContext);
+                if (_isPostgresMode)
+                {
+                    _listingManagementControl.SetPostgresServices(
+                        _serviceContainer.AdminListingService,
+                        _serviceContainer.CatalogService,
+                        _serviceContainer.AdminUserService,
+                        _serviceContainer.SessionManager);
+                    _listingManagementControl.SessionInvalidated += ListingManagement_SessionInvalidated;
+                }
+                else
+                {
+                    _listingManagementControl.SetContext(_appContext, _sessionContext);
+                }
+                createdNow = true;
             }
-            else
+            else if (!_isPostgresMode)
             {
                 _listingManagementControl.RefreshData();
             }
 
             ShowContentControl(_listingManagementControl);
             SetActiveNavigationButton(btnListingManagement);
+
+            if (_isPostgresMode && !createdNow)
+            {
+                TriggerListingManagementRefreshAsync();
+            }
+        }
+
+        private async void TriggerListingManagementRefreshAsync()
+        {
+            if (_listingManagementControl != null && !_listingManagementControl.IsDisposed)
+            {
+                await _listingManagementControl.RefreshPostgresAsync();
+            }
+        }
+
+        private void ListingManagement_SessionInvalidated(object sender, EventArgs e)
+        {
+            HandleSessionInvalidated();
         }
 
         public void NavigateToVehicleManagement()

@@ -30,6 +30,7 @@ namespace Gaziden_VTYS_Proje
         private const string Phase647RegressionArgument = "--phase6-4-7-regression";
         private const string AdminDashboardSmokeTestArgument = "--admin-dashboard-smoke-test";
         private const string AdminUserSmokeTestArgument = "--admin-user-smoke-test";
+        private const string AdminListingSmokeTestArgument = "--admin-listing-smoke-test";
         private const string GdiBenchmarkArgument = "--gdi-benchmark";
         private const string AllowWriteArgument = "--allow-write";
 
@@ -114,6 +115,13 @@ namespace Gaziden_VTYS_Proje
                 ConfigureCliUtf8Streams();
                 bool allowWrite = HasArgument(args, AllowWriteArgument);
                 return RunAdminUserSmokeTest(allowWrite);
+            }
+
+            if (HasArgument(args, AdminListingSmokeTestArgument))
+            {
+                ConfigureCliUtf8Streams();
+                bool allowWrite = HasArgument(args, AllowWriteArgument);
+                return RunAdminListingSmokeTest(allowWrite);
             }
 
             if (HasArgument(args, ProvisionSeedPasswordArgument))
@@ -2845,6 +2853,284 @@ namespace Gaziden_VTYS_Proje
                 {
                     container.Dispose();
                     Console.WriteLine("[ADMIN-USER] Resource Disposal          : Completed");
+                }
+
+                Console.Out.Flush();
+                Console.Error.Flush();
+            }
+        }
+
+        private static int RunAdminListingSmokeTest(bool allowWrite)
+        {
+            if (!allowWrite)
+            {
+                Console.Error.WriteLine("[ADMIN-LISTING] FAIL: Güvenlik gereği --allow-write bayrağı olmadan yazma testi çalıştırılmaz.");
+                return 1;
+            }
+
+            AppServiceContainer container = null;
+            int adminUserId = 0;
+            int standardUserId = 0;
+            int tempListingId = 0;
+            bool tempListingDeleted = false;
+
+            try
+            {
+                Console.WriteLine("[ADMIN-LISTING] === Faz 6.5.4 Admin Listing & Moderation Smoke Test ===");
+                container = AppServiceContainer.CreateFromEnvironment();
+                DbConnectionFactory factory = container.ConnectionFactory;
+                AdminListingRepository adminRepo = container.AdminListingRepository;
+                ListingRepository listingRepo = container.ListingRepository;
+
+                // 0. Dinamik kimlik ve katalog referansları keşfi (seed verisi değiştirilmez)
+                using (NpgsqlConnection conn = factory.OpenConnectionAsync().GetAwaiter().GetResult())
+                {
+                    using (NpgsqlCommand cmd = factory.CreateCommand(conn, "SELECT user_id FROM public.users WHERE role = 'Admin' AND status = 'Active' ORDER BY user_id ASC LIMIT 1;"))
+                    {
+                        object v = cmd.ExecuteScalarAsync().GetAwaiter().GetResult();
+                        if (v == null || v == DBNull.Value) throw new InvalidOperationException("Aktif Admin hesabı bulunamadı.");
+                        adminUserId = Convert.ToInt32(v);
+                    }
+
+                    using (NpgsqlCommand cmd = factory.CreateCommand(conn, "SELECT user_id FROM public.users WHERE role = 'User' AND status = 'Active' ORDER BY user_id ASC LIMIT 1;"))
+                    {
+                        object v = cmd.ExecuteScalarAsync().GetAwaiter().GetResult();
+                        if (v == null || v == DBNull.Value) throw new InvalidOperationException("Aktif standart User hesabı bulunamadı.");
+                        standardUserId = Convert.ToInt32(v);
+                    }
+                }
+
+                List<VehicleBrandModel> activeBrands = container.CatalogRepository.GetActiveBrandsAsync(requireActiveModel: true).GetAwaiter().GetResult();
+                if (activeBrands.Count == 0) throw new InvalidOperationException("Aktif marka bulunamadı.");
+                List<VehicleModelEntry> activeModels = container.CatalogRepository.GetActiveModelsByBrandIdAsync(activeBrands[0].Id).GetAwaiter().GetResult();
+                if (activeModels.Count == 0) throw new InvalidOperationException("Aktif model bulunamadı.");
+                List<VehicleCategoryModel> activeCategories = container.CatalogRepository.GetActiveCategoriesAsync().GetAwaiter().GetResult();
+                if (activeCategories.Count == 0) throw new InvalidOperationException("Aktif kategori bulunamadı.");
+                List<CityModel> cities = container.CatalogRepository.GetCitiesAsync().GetAwaiter().GetResult();
+                if (cities.Count == 0) throw new InvalidOperationException("Şehir bulunamadı.");
+                List<DistrictModel> districts = container.CatalogRepository.GetDistrictsByCityIdAsync(cities[0].CityId).GetAwaiter().GetResult();
+                if (districts.Count == 0) throw new InvalidOperationException("İlçe bulunamadı.");
+
+                byte[] validPng;
+                using (Bitmap tmpBmp = new Bitmap(8, 8))
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    tmpBmp.Save(ms, ImageFormat.Png);
+                    validPng = ms.ToArray();
+                }
+                string uniqueTag = "F654_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                CreateListingDbCommand createCmd = new CreateListingDbCommand
+                {
+                    ModelId = activeModels[0].Id,
+                    CategoryId = activeCategories[0].CategoryId,
+                    DistrictId = districts[0].DistrictId,
+                    TrimLevel = "SmokeTest",
+                    ModelYear = 2021,
+                    Mileage = 42000,
+                    FuelType = "Benzin",
+                    Transmission = "Otomatik",
+                    BodyType = "Sedan",
+                    Color = "Beyaz",
+                    VehicleCondition = "İkinci El",
+                    EngineDisplacementCc = 1598,
+                    EnginePowerHp = 132,
+                    DriveType = "Önden Çekiş",
+                    HasHeavyDamageRecord = false,
+                    Title = "Faz 6.5.4 Admin Smoke Test " + uniqueTag,
+                    Description = "Faz 6.5.4 geçici smoke test ilanıdır. Test sonunda otomatik temizlenecektir.",
+                    Price = 850000m,
+                    IsExchangeAvailable = true,
+                    HasWarranty = false,
+                    ImageData = new[] { validPng },
+                    ImageFileNames = new[] { "smoke_cover.png" },
+                    ImageMimeTypes = new[] { "image/png" },
+                    ImageDisplayOrders = new short[] { 1 }
+                };
+
+                CreateListingDbResult created = listingRepo.CreateListingAsync(standardUserId, createCmd).GetAwaiter().GetResult();
+                tempListingId = created.ListingId;
+                Console.WriteLine("[ADMIN-LISTING] Fixture Created          : PASS (listing_id=" + tempListingId + ", owner_id=" + standardUserId + ")");
+
+                // 1. Listeleme, filtre seçenekleri ve toplu kapak görseli
+                Tuple<List<VehicleBrandModel>, List<CityModel>> filterOpts = adminRepo.GetFilterBrandsAndCitiesAsync(adminUserId).GetAwaiter().GetResult();
+                List<VehicleModelEntry> filterModels = adminRepo.GetModelsByBrandForFilterAsync(adminUserId, activeBrands[0].Id).GetAwaiter().GetResult();
+                Tuple<AdminListingSummary, List<AdminListingItemModel>> listResult = adminRepo.GetListingsForAdminAsync(
+                    adminUserId,
+                    new AdminListingFilterCriteria { SearchText = uniqueTag }).GetAwaiter().GetResult();
+
+                if (filterOpts.Item1.Count == 0 || filterOpts.Item2.Count == 0 || filterModels.Count == 0 || listResult.Item2.Count != 1 || listResult.Item2[0].ListingId != tempListingId)
+                {
+                    throw new InvalidOperationException("Admin ilan listeleme veya filtre doğrulaması başarısız oldu.");
+                }
+
+                Dictionary<int, ListingBinaryImage> covers = adminRepo.GetCoverImagesByListingIdsAsync(adminUserId, new[] { tempListingId }).GetAwaiter().GetResult();
+                if (!covers.ContainsKey(tempListingId) || covers[tempListingId].ImageData == null || covers[tempListingId].ImageData.Length == 0)
+                {
+                    throw new InvalidOperationException("Admin kapak görseli toplu sorgusu başarısız oldu.");
+                }
+                Console.WriteLine("[ADMIN-LISTING] List, Filter & Cover     : PASS (Total=" + listResult.Item1.TotalListings + ", Visible=" + listResult.Item1.VisibleListings + ")");
+
+                // 2. Admin ilan detayı ve galeri
+                Tuple<ListingDetailModel, List<ListingBinaryImage>, long, List<ModerationHistoryEntryModel>> detailTuple =
+                    adminRepo.GetListingDetailForAdminAsync(adminUserId, tempListingId).GetAwaiter().GetResult();
+                if (detailTuple == null || detailTuple.Item1 == null || detailTuple.Item2.Count != 1 || detailTuple.Item4.Count != 0)
+                {
+                    throw new InvalidOperationException("Admin ilan detayı beklenen verileri döndürmedi.");
+                }
+                DateTimeOffset? initialUpdatedAt = detailTuple.Item1.ConcurrencyUpdatedAt;
+                Console.WriteLine("[ADMIN-LISTING] Admin Detail & Gallery   : PASS (Images=" + detailTuple.Item2.Count + ")");
+
+                // 3. Admin güncelleme (sp_update_listing) + Optimistic Concurrency 40001
+                UpdateListingDbCommand updateCmd = new UpdateListingDbCommand
+                {
+                    ListingId = tempListingId,
+                    ExpectedUpdatedAt = initialUpdatedAt,
+                    CheckConcurrency = true,
+                    ModelId = activeModels[0].Id,
+                    CategoryId = activeCategories[0].CategoryId,
+                    DistrictId = districts[0].DistrictId,
+                    TrimLevel = "SmokeTest-Edited",
+                    ModelYear = 2021,
+                    Mileage = 43500,
+                    FuelType = "Benzin",
+                    Transmission = "Otomatik",
+                    BodyType = "Sedan",
+                    Color = "Beyaz",
+                    VehicleCondition = "İkinci El",
+                    EngineDisplacementCc = 1598,
+                    EnginePowerHp = 132,
+                    DriveType = "Önden Çekiş",
+                    HasHeavyDamageRecord = false,
+                    Title = "Faz 6.5.4 Admin Guncellendi " + uniqueTag,
+                    Description = "Faz 6.5.4 admin güncelleme doğrulaması için açıklama güncellendi.",
+                    Price = 875000m,
+                    IsExchangeAvailable = true,
+                    HasWarranty = false,
+                    ReplaceImages = false
+                };
+
+                DateTimeOffset newUpdatedAt = adminRepo.UpdateListingAsAdminAsync(adminUserId, updateCmd).GetAwaiter().GetResult();
+
+                bool concurrencyCaught = false;
+                try
+                {
+                    updateCmd.ExpectedUpdatedAt = initialUpdatedAt;
+                    adminRepo.UpdateListingAsAdminAsync(adminUserId, updateCmd).GetAwaiter().GetResult();
+                }
+                catch (PostgresException pgEx) when (pgEx.SqlState == "40001")
+                {
+                    concurrencyCaught = true;
+                }
+                if (!concurrencyCaught)
+                {
+                    throw new InvalidOperationException("Bayat ExpectedUpdatedAt ile SQLSTATE 40001 fırlatılmadı.");
+                }
+                Console.WriteLine("[ADMIN-LISTING] Admin Edit & 40001 Guard : PASS (UpdatedAt=" + newUpdatedAt.ToString("O", CultureInfo.InvariantCulture) + ")");
+
+                // 4. Kısıtlama (sp_restrict_listing)
+                int restrictModId = adminRepo.RestrictListingAsync(adminUserId, tempListingId, "Yanıltıcı ilan bilgisi", "Faz 6.5.4 smoke test kısıtlama").GetAwaiter().GetResult();
+                Tuple<ListingDetailModel, List<ListingBinaryImage>, long, List<ModerationHistoryEntryModel>> afterRestrict =
+                    adminRepo.GetListingDetailForAdminAsync(adminUserId, tempListingId).GetAwaiter().GetResult();
+                if (afterRestrict == null || !afterRestrict.Item1.Preview.IsRestricted || afterRestrict.Item1.Preview.Status != ListingStatus.Active || afterRestrict.Item1.IsPubliclyVisible)
+                {
+                    throw new InvalidOperationException("Kısıtlama sonrası durum veya görünürlük doğrulaması başarısız.");
+                }
+                Console.WriteLine("[ADMIN-LISTING] Restrict Listing         : PASS (moderation_id=" + restrictModId + ")");
+
+                // 5. Mükerrer kısıtlama reddi (P0001)
+                bool dupRestrictCaught = false;
+                try
+                {
+                    adminRepo.RestrictListingAsync(adminUserId, tempListingId, "Uygunsuz içerik", null).GetAwaiter().GetResult();
+                }
+                catch (PostgresException pgEx) when (pgEx.SqlState == "P0001")
+                {
+                    dupRestrictCaught = true;
+                }
+                if (!dupRestrictCaught)
+                {
+                    throw new InvalidOperationException("Mükerrer kısıtlama P0001 ile reddedilmedi.");
+                }
+                Console.WriteLine("[ADMIN-LISTING] Duplicate Restrict P0001 : PASS");
+
+                // 6. Kısıtlama kaldırma (sp_remove_listing_restriction) - listings.status korunur
+                int removeModId = adminRepo.RemoveListingRestrictionAsync(adminUserId, tempListingId, "Smoke test kısıtlama kaldırma").GetAwaiter().GetResult();
+                Tuple<ListingDetailModel, List<ListingBinaryImage>, long, List<ModerationHistoryEntryModel>> afterRemove =
+                    adminRepo.GetListingDetailForAdminAsync(adminUserId, tempListingId).GetAwaiter().GetResult();
+                if (afterRemove == null || afterRemove.Item1.Preview.IsRestricted || afterRemove.Item1.Preview.Status != ListingStatus.Active)
+                {
+                    throw new InvalidOperationException("Kısıtlama kaldırma sonrası listings.status veya moderation_status doğrulaması başarısız.");
+                }
+                Console.WriteLine("[ADMIN-LISTING] Remove Restriction       : PASS (moderation_id=" + removeModId + ", Status=Active preserved)");
+
+                // 7. Moderasyon geçmişi
+                List<ModerationHistoryEntryModel> history = adminRepo.GetModerationHistoryAsync(adminUserId, tempListingId).GetAwaiter().GetResult();
+                if (history.Count != 2 || history[0].ActionType != "RemoveRestriction" || history[1].ActionType != "Restrict")
+                {
+                    throw new InvalidOperationException("Moderasyon geçmişi beklenen sırayla 2 kayıt döndürmedi.");
+                }
+                Console.WriteLine("[ADMIN-LISTING] Moderation History       : PASS (Count=" + history.Count + ")");
+
+                // 8. Admin dışı yetki reddi (42501) ve oturumsuz servis reddi
+                bool nonAdminRejected = false;
+                try
+                {
+                    adminRepo.RestrictListingAsync(standardUserId, tempListingId, "Uygunsuz içerik", null).GetAwaiter().GetResult();
+                }
+                catch (PostgresException pgEx) when (pgEx.SqlState == "42501")
+                {
+                    nonAdminRejected = true;
+                }
+                if (!nonAdminRejected)
+                {
+                    throw new InvalidOperationException("Standart kullanıcı ile sp_restrict_listing çağrısı 42501 ile reddedilmedi.");
+                }
+
+                AdminListingListReadResult unauthService = container.AdminListingService.GetListingsAsync().GetAwaiter().GetResult();
+                if (unauthService.IsSuccess || !unauthService.SessionInvalidated)
+                {
+                    throw new InvalidOperationException("Oturumsuz AdminListingService erişimi reddedilmedi.");
+                }
+                Console.WriteLine("[ADMIN-LISTING] Auth & Service Guard     : PASS (SQLSTATE 42501 + Unauth rejected)");
+
+                // 9. Admin ilan silme (sp_delete_listing) ve temizlik doğrulaması
+                adminRepo.DeleteListingAsAdminAsync(adminUserId, tempListingId).GetAwaiter().GetResult();
+                tempListingDeleted = true;
+
+                Tuple<ListingDetailModel, List<ListingBinaryImage>, long, List<ModerationHistoryEntryModel>> afterDelete =
+                    adminRepo.GetListingDetailForAdminAsync(adminUserId, tempListingId).GetAwaiter().GetResult();
+                if (afterDelete != null)
+                {
+                    throw new InvalidOperationException("Silinen geçici ilan hala okunabiliyor.");
+                }
+                Console.WriteLine("[ADMIN-LISTING] Delete & Cleanup         : PASS (listing_id=" + tempListingId + ")");
+                Console.WriteLine("[ADMIN-LISTING] ADMIN LISTING SMOKE TEST : PASS (9/9)");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("[ADMIN-LISTING] ADMIN LISTING SMOKE TEST : FAIL -> " + ex.Message);
+                return 1;
+            }
+            finally
+            {
+                if (container != null && tempListingId > 0 && !tempListingDeleted && adminUserId > 0)
+                {
+                    try
+                    {
+                        container.AdminListingRepository.DeleteListingAsAdminAsync(adminUserId, tempListingId).GetAwaiter().GetResult();
+                        Console.WriteLine("[ADMIN-LISTING] Failsafe Cleanup         : PASS (listing_id=" + tempListingId + ")");
+                    }
+                    catch
+                    {
+                        Console.Error.WriteLine("[ADMIN-LISTING] Failsafe Cleanup WARN    : Geçici listing_id=" + tempListingId + " otomatik temizlenemedi.");
+                    }
+                }
+
+                if (container != null)
+                {
+                    container.Dispose();
+                    Console.WriteLine("[ADMIN-LISTING] Resource Disposal        : Completed");
                 }
 
                 Console.Out.Flush();

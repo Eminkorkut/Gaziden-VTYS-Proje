@@ -101,7 +101,7 @@ namespace Gaziden_VTYS_Proje
         }
 
         public CreateListingForm()
-            : this(null, null)
+            : this((InMemoryListingStore)null, (InMemoryUserStore)null)
         {
         }
 
@@ -111,13 +111,23 @@ namespace Gaziden_VTYS_Proje
         }
 
         public CreateListingForm(CatalogService catalogService, ListingService listingService, SessionManager sessionManager)
+            : this(catalogService, sessionManager, requireListingService: true, listingService: listingService)
+        {
+        }
+
+        protected CreateListingForm(CatalogService catalogService, SessionManager sessionManager)
+            : this(catalogService, sessionManager, requireListingService: false, listingService: null)
+        {
+        }
+
+        private CreateListingForm(CatalogService catalogService, SessionManager sessionManager, bool requireListingService, ListingService listingService)
         {
             if (catalogService == null)
             {
                 throw new ArgumentNullException("catalogService");
             }
 
-            if (listingService == null)
+            if (requireListingService && listingService == null)
             {
                 throw new ArgumentNullException("listingService");
             }
