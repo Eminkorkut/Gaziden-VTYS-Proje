@@ -25,12 +25,19 @@ namespace Gaziden_VTYS_Proje.Models
         public string SellerName { get; set; }
         public string SellerType { get; set; }
         public string SellerPhone { get; set; }
+        public UserStatus SellerStatus { get; set; }
         public DateTime? SellerMembershipDate { get; set; }
+        public DateTimeOffset? ConcurrencyUpdatedAt { get; set; }
+        public bool IsPubliclyVisible { get; set; }
+        public int ImageCount { get; set; }
+        public int? CoverImageId { get; set; }
         public List<ListingGalleryImageModel> GalleryImages { get; set; }
 
         public ListingDetailModel()
         {
             SellerType = "Bireysel Satıcı";
+            SellerStatus = UserStatus.Active;
+            IsPubliclyVisible = true;
             GalleryImages = new List<ListingGalleryImageModel>();
         }
     }

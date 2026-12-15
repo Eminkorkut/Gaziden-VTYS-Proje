@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Windows.Forms;
 using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
+using Gaziden_VTYS_Proje.Services;
 using Gaziden_VTYS_Proje.UI.Controls;
 using Gaziden_VTYS_Proje.UI.Theme;
 
@@ -15,9 +16,11 @@ namespace Gaziden_VTYS_Proje
         private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
 
         private readonly bool _isPreviewMode;
+        private readonly bool _isPostgresMode;
+        private readonly AppServiceContainer _serviceContainer;
         private readonly PreviewAppContext _appContext;
         private readonly bool _ownsAppContext;
-        private readonly SessionContext _sessionContext;
+        private SessionContext _sessionContext;
         private readonly InMemoryUserStore _userStore;
         private readonly InMemoryListingStore _listingStore;
         private readonly InMemoryFavoriteStore _favoriteStore;
@@ -33,6 +36,9 @@ namespace Gaziden_VTYS_Proje
         private bool _isCreateOpen;
         private bool _isEditOpen;
         private bool _bypassCloseGuard;
+
+        public bool ClosedByLogout { get; private set; }
+        public bool ClosedBySessionInvalidation { get; private set; }
 
         public SessionContext Session
         {
@@ -62,6 +68,36 @@ namespace Gaziden_VTYS_Proje
         public MainForm(bool isPreviewMode)
             : this(null, new SessionContext(MockListingDataProvider.PreviewUserId, UserRole.User, isPreviewMode))
         {
+        }
+
+        public MainForm(AppServiceContainer serviceContainer)
+        {
+            if (serviceContainer == null)
+            {
+                throw new ArgumentNullException("serviceContainer");
+            }
+
+            SessionContext session = serviceContainer.SessionManager.RequireAuthenticatedSession();
+            if (session.Role != UserRole.User)
+            {
+                throw new UnauthorizedAccessException("Standart kullanıcı paneli yalnızca User rolündeki oturumlar için açılabilir.");
+            }
+
+            _serviceContainer = serviceContainer;
+            _isPostgresMode = true;
+            _isPreviewMode = false;
+            _sessionContext = session;
+
+            InitializeComponent();
+            ApplyTheme();
+            ConfigureSessionDisplay();
+
+            BrandVisualHelper.EnableDoubleBuffering(pnlHeader);
+            BrandVisualHelper.EnableDoubleBuffering(pnlSidebar);
+            BrandVisualHelper.EnableDoubleBuffering(pnlContent);
+
+            _serviceContainer.SessionManager.SessionChanged += SessionManager_SessionChanged;
+            FormClosing += MainForm_FormClosing;
         }
 
         public MainForm(PreviewAppContext appContext, SessionContext sessionContext)
@@ -154,7 +190,17 @@ namespace Gaziden_VTYS_Proje
 
         private void UpdateHeaderUserDisplay()
         {
-            UserPreviewModel currentUser = _userStore.GetCurrentUser();
+            if (_isPostgresMode)
+            {
+                SessionContext active = _serviceContainer != null ? _serviceContainer.SessionManager.CurrentSession : _sessionContext;
+                string fullName = active != null && !string.IsNullOrWhiteSpace(active.FullName)
+                    ? active.FullName
+                    : "Kullanıcı";
+                lblUserName.Text = fullName;
+                return;
+            }
+
+            UserPreviewModel currentUser = _userStore != null ? _userStore.GetCurrentUser() : null;
             string displayName = (currentUser != null && !string.IsNullOrWhiteSpace(currentUser.FullName))
                 ? currentUser.FullName
                 : "Misafir Kullanıcı";
@@ -162,6 +208,61 @@ namespace Gaziden_VTYS_Proje
             lblUserName.Text = _isPreviewMode
                 ? displayName + " (Önizleme)"
                 : displayName;
+        }
+
+        private void SessionManager_SessionChanged(object sender, SessionContext updatedSession)
+        {
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            if (InvokeRequired)
+            {
+                try
+                {
+                    BeginInvoke(new Action(() => SessionManager_SessionChanged(sender, updatedSession)));
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                return;
+            }
+
+            _sessionContext = updatedSession;
+            if (updatedSession == null || !updatedSession.IsAuthenticated)
+            {
+                if (!ClosedByLogout && !ClosedBySessionInvalidation)
+                {
+                    HandleSessionInvalidated();
+                }
+                return;
+            }
+
+            UpdateHeaderUserDisplay();
+        }
+
+        private void HandleSessionInvalidated()
+        {
+            if (ClosedBySessionInvalidation || ClosedByLogout || IsDisposed)
+            {
+                return;
+            }
+
+            ClosedBySessionInvalidation = true;
+            _bypassCloseGuard = true;
+
+            if (_homeControl != null && !_homeControl.IsDisposed)
+            {
+                _homeControl.CancelPendingOperations();
+            }
+
+            if (_serviceContainer != null && _serviceContainer.AuthService != null)
+            {
+                _serviceContainer.AuthService.Logout();
+            }
+
+            Close();
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -243,23 +344,60 @@ namespace Gaziden_VTYS_Proje
                 return;
             }
 
+            bool createdNow = false;
             if (_homeControl == null || _homeControl.IsDisposed)
             {
                 _homeControl = new HomeControl();
                 _homeControl.Dock = DockStyle.Fill;
-                _homeControl.SetListingStore(_listingStore);
-                _homeControl.SetFavoriteStore(_favoriteStore);
-                _homeControl.SetUserStore(_userStore);
+                if (_isPostgresMode)
+                {
+                    _homeControl.SetPostgresServices(
+                        _serviceContainer.ListingService,
+                        _serviceContainer.CatalogService,
+                        _serviceContainer.SessionManager);
+                    _homeControl.SessionInvalidated += HomeControl_SessionInvalidated;
+                }
+                else
+                {
+                    _homeControl.SetListingStore(_listingStore);
+                    _homeControl.SetFavoriteStore(_favoriteStore);
+                    _homeControl.SetUserStore(_userStore);
+                }
                 _homeControl.ListingSelected += HomeControl_ListingSelected;
                 _homeControl.SearchResetRequested += HomeControl_SearchResetRequested;
+                createdNow = true;
             }
 
             ShowContentControl(_homeControl);
             SetActiveNavigationButton(btnHome);
+
+            if (_isPostgresMode && !createdNow)
+            {
+                TriggerHomeRefreshAsync();
+            }
+        }
+
+        private async void TriggerHomeRefreshAsync()
+        {
+            if (_homeControl != null && !_homeControl.IsDisposed)
+            {
+                await _homeControl.RefreshPostgresAsync();
+            }
+        }
+
+        private void HomeControl_SessionInvalidated(object sender, EventArgs e)
+        {
+            HandleSessionInvalidated();
         }
 
         public void NavigateToFavorites()
         {
+            if (_isPostgresMode)
+            {
+                ShowPlannedFeatureInfo("Favorilerim (Faz 6.4.5)");
+                return;
+            }
+
             if (_activeControl != _favoritesControl && !CanLeaveActiveControl())
             {
                 return;
@@ -285,6 +423,12 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToMyListings()
         {
+            if (_isPostgresMode)
+            {
+                ShowPlannedFeatureInfo("İlanlarım (Faz 6.4.4)");
+                return;
+            }
+
             if (_activeControl != _myListingsControl && !CanLeaveActiveControl())
             {
                 return;
@@ -310,6 +454,12 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToProfile()
         {
+            if (_isPostgresMode)
+            {
+                ShowPlannedFeatureInfo("Profilim (Faz 6.4.6)");
+                return;
+            }
+
             if (_profileControl == null || _profileControl.IsDisposed)
             {
                 _profileControl = new ProfileControl();
@@ -383,15 +533,33 @@ namespace Gaziden_VTYS_Proje
         private void CleanupActiveControls()
         {
             FormClosing -= MainForm_FormClosing;
-            _listingStore.ListingsChanged -= ListingStore_ListingsChanged;
-            _favoriteStore.FavoriteChanged -= FavoriteStore_FavoriteChanged;
-            _userStore.UserProfileUpdated -= UserStore_UserProfileUpdated;
-            _userStore.UsersChanged -= UserStore_UsersChanged;
+            if (_serviceContainer != null && _serviceContainer.SessionManager != null)
+            {
+                _serviceContainer.SessionManager.SessionChanged -= SessionManager_SessionChanged;
+            }
+
+            if (_listingStore != null)
+            {
+                _listingStore.ListingsChanged -= ListingStore_ListingsChanged;
+            }
+
+            if (_favoriteStore != null)
+            {
+                _favoriteStore.FavoriteChanged -= FavoriteStore_FavoriteChanged;
+            }
+
+            if (_userStore != null)
+            {
+                _userStore.UserProfileUpdated -= UserStore_UserProfileUpdated;
+                _userStore.UsersChanged -= UserStore_UsersChanged;
+            }
 
             if (_homeControl != null)
             {
+                _homeControl.CancelPendingOperations();
                 _homeControl.ListingSelected -= HomeControl_ListingSelected;
                 _homeControl.SearchResetRequested -= HomeControl_SearchResetRequested;
+                _homeControl.SessionInvalidated -= HomeControl_SessionInvalidated;
                 if (!_homeControl.IsDisposed)
                 {
                     _homeControl.Dispose();
@@ -631,6 +799,33 @@ namespace Gaziden_VTYS_Proje
                 return;
             }
 
+            if (_isPostgresMode)
+            {
+                _isDetailOpen = true;
+                bool detailInvalidatedSession = false;
+                try
+                {
+                    using (ListingDetailForm detailForm = new ListingDetailForm(
+                        _serviceContainer.ListingService,
+                        _serviceContainer.SessionManager,
+                        listingId))
+                    {
+                        detailForm.ShowDialog(this);
+                        detailInvalidatedSession = detailForm.SessionInvalidated;
+                    }
+                }
+                finally
+                {
+                    _isDetailOpen = false;
+                }
+
+                if (detailInvalidatedSession)
+                {
+                    HandleSessionInvalidated();
+                }
+                return;
+            }
+
             ListingDetailModel detail = _listingStore.GetDetailById(listingId);
             if (detail == null)
             {
@@ -712,6 +907,12 @@ namespace Gaziden_VTYS_Proje
 
         public void OpenCreateListingForm()
         {
+            if (_isPostgresMode)
+            {
+                ShowPlannedFeatureInfo("İlan Ver (Faz 6.4.4)");
+                return;
+            }
+
             if (_isCreateOpen || _isDetailOpen)
             {
                 return;
@@ -778,12 +979,29 @@ namespace Gaziden_VTYS_Proje
                 return;
             }
 
+            if (_homeControl != null && !_homeControl.IsDisposed)
+            {
+                _homeControl.CancelPendingOperations();
+            }
+
+            ClosedByLogout = true;
             _bypassCloseGuard = true;
+
+            if (_isPostgresMode && _serviceContainer != null && _serviceContainer.AuthService != null)
+            {
+                _serviceContainer.AuthService.Logout();
+            }
+
             Close();
         }
 
         private void MainForm_FormClosing(object sender, FormClosingEventArgs e)
         {
+            if (_homeControl != null && !_homeControl.IsDisposed)
+            {
+                _homeControl.CancelPendingOperations();
+            }
+
             if (_bypassCloseGuard)
             {
                 return;

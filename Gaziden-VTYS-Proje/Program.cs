@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 using Gaziden_VTYS_Proje.Config;
 using Gaziden_VTYS_Proje.Data.Postgres;
@@ -17,6 +19,7 @@ namespace Gaziden_VTYS_Proje
     {
         private const string SmokeTestArgument = "--db-smoke-test";
         private const string CatalogSmokeTestArgument = "--catalog-smoke-test";
+        private const string ListingReadSmokeTestArgument = "--listing-read-smoke-test";
         private const string ProvisionSeedPasswordArgument = "--provision-seed-password";
         private const string DiagnosticArgument = "--diagnostic";
 
@@ -42,6 +45,12 @@ namespace Gaziden_VTYS_Proje
             {
                 ConfigureCliUtf8Streams();
                 return RunCatalogSmokeTest();
+            }
+
+            if (HasArgument(args, ListingReadSmokeTestArgument))
+            {
+                ConfigureCliUtf8Streams();
+                return RunListingReadSmokeTest();
             }
 
             if (HasArgument(args, ProvisionSeedPasswordArgument))
@@ -603,6 +612,256 @@ namespace Gaziden_VTYS_Proje
 
                 Console.Out.Flush();
                 Console.Error.Flush();
+            }
+        }
+
+        private static int RunListingReadSmokeTest()
+        {
+            AppServiceContainer container = null;
+            try
+            {
+                DatabaseConfig config = DatabaseConfig.LoadFromEnvironment();
+                Console.WriteLine("[LISTING-READ] Config               : " + config.ToSafeSummary());
+
+                container = new AppServiceContainer(config);
+
+                DbSmokeTestResult connCheck = container.ConnectionFactory
+                    .RunSmokeTestAsync()
+                    .GetAwaiter()
+                    .GetResult();
+                if (!connCheck.IsSuccess)
+                {
+                    Console.Error.WriteLine("LISTING READ SMOKE TEST: FAIL -> " + (connCheck.ErrorMessage ?? "Bağlantı doğrulanamadı."));
+                    return 1;
+                }
+
+                Console.WriteLine("[LISTING-READ] Database / Role      : " + connCheck.DatabaseName + " / " + connCheck.CurrentUser);
+
+                ListingRepository listingRepo = container.ListingRepository;
+                FavoriteRepository favoriteRepo = container.FavoriteRepository;
+
+                long viewCount = listingRepo.GetVisibleListingsCountAsync().GetAwaiter().GetResult();
+                List<ListingPreviewModel> visibleListings = listingRepo.GetVisibleListingsAsync(new ListingFilterCriteria()).GetAwaiter().GetResult();
+                if (visibleListings.Count != viewCount || visibleListings.Count != connCheck.VisibleListingsCount)
+                {
+                    Console.Error.WriteLine("LISTING READ SMOKE TEST: FAIL -> Görünür ilan sayısı vw_visible_listings ile uyuşmuyor.");
+                    return 1;
+                }
+
+                foreach (ListingPreviewModel item in visibleListings)
+                {
+                    if (item.Status != ListingStatus.Active || item.ModerationStatus != ListingModerationStatus.Unrestricted)
+                    {
+                        Console.Error.WriteLine("LISTING READ SMOKE TEST: FAIL -> Görünür listede Inactive/Sold/Restricted ilan bulundu (#" + item.Id + ").");
+                        return 1;
+                    }
+                }
+
+                Console.WriteLine("[LISTING-READ] Visible Listings     : " + visibleListings.Count + " (vw_visible_listings=" + viewCount + ")");
+
+                // Pasif kullanıcı ilanının görünür listede olmadığını doğrula
+                int? passiveOwnerListingId = FindAnyHiddenOrPassiveOwnerListingIdReadOnly(container.ConnectionFactory);
+                if (passiveOwnerListingId.HasValue)
+                {
+                    for (int i = 0; i < visibleListings.Count; i++)
+                    {
+                        if (visibleListings[i].Id == passiveOwnerListingId.Value)
+                        {
+                            Console.Error.WriteLine("LISTING READ SMOKE TEST: FAIL -> Görünür olmayan ilan ana sayfa listesinde yer aldı (#" + passiveOwnerListingId.Value + ").");
+                            return 1;
+                        }
+                    }
+
+                    ListingDetailModel hiddenDetail = listingRepo.GetVisibleListingDetailByIdAsync(passiveOwnerListingId.Value).GetAwaiter().GetResult();
+                    if (hiddenDetail != null)
+                    {
+                        Console.Error.WriteLine("LISTING READ SMOKE TEST: FAIL -> Görünür olmayan ilan detayına erişim engellenmedi (#" + passiveOwnerListingId.Value + ").");
+                        return 1;
+                    }
+
+                    Console.WriteLine("[LISTING-READ] Hidden Listing Guard : PASS (listing_id=" + passiveOwnerListingId.Value + " -> null)");
+                }
+                else
+                {
+                    Console.WriteLine("[LISTING-READ] Hidden Listing Guard : SKIPPED (Mevcut veride görünür olmayan ilan bulunamadı)");
+                }
+
+                if (visibleListings.Count > 0)
+                {
+                    ListingPreviewModel sample = visibleListings[0];
+
+                    // Marka, model, fiyat, yıl, yakıt, vites, şehir filtreleri
+                    List<ListingPreviewModel> byBrand = listingRepo.GetVisibleListingsAsync(new ListingFilterCriteria { BrandId = sample.BrandId }).GetAwaiter().GetResult();
+                    List<ListingPreviewModel> byModel = listingRepo.GetVisibleListingsAsync(new ListingFilterCriteria { BrandId = sample.BrandId, ModelId = sample.VehicleModelId }).GetAwaiter().GetResult();
+                    List<ListingPreviewModel> bySpecs = listingRepo.GetVisibleListingsAsync(new ListingFilterCriteria
+                    {
+                        MinPrice = sample.Price,
+                        MaxPrice = sample.Price,
+                        MinModelYear = sample.ModelYear,
+                        MaxModelYear = sample.ModelYear,
+                        FuelType = sample.FuelType,
+                        Transmission = sample.Transmission,
+                        CityId = sample.CityId
+                    }).GetAwaiter().GetResult();
+
+                    if (byBrand.Count == 0 || byModel.Count == 0 || bySpecs.Count == 0)
+                    {
+                        Console.Error.WriteLine("LISTING READ SMOKE TEST: FAIL -> Filtreleme sorguları beklenen kaydı döndürmedi.");
+                        return 1;
+                    }
+
+                    // Arama testi
+                    List<ListingPreviewModel> bySearch = listingRepo.GetVisibleListingsAsync(new ListingFilterCriteria { SearchQuery = sample.Brand }).GetAwaiter().GetResult();
+                    if (bySearch.Count == 0)
+                    {
+                        Console.Error.WriteLine("LISTING READ SMOKE TEST: FAIL -> Arama sorgusu sonuç döndürmedi.");
+                        return 1;
+                    }
+
+                    // Sıralama seçenekleri testi
+                    List<ListingPreviewModel> priceAsc = listingRepo.GetVisibleListingsAsync(new ListingFilterCriteria { SortBy = ListingSortOption.PriceAsc }).GetAwaiter().GetResult();
+                    List<ListingPreviewModel> priceDesc = listingRepo.GetVisibleListingsAsync(new ListingFilterCriteria { SortBy = ListingSortOption.PriceDesc }).GetAwaiter().GetResult();
+                    if (priceAsc.Count != visibleListings.Count || priceDesc.Count != visibleListings.Count ||
+                        (priceAsc.Count > 1 && priceAsc[0].Price > priceAsc[priceAsc.Count - 1].Price) ||
+                        (priceDesc.Count > 1 && priceDesc[0].Price < priceDesc[priceDesc.Count - 1].Price))
+                    {
+                        Console.Error.WriteLine("LISTING READ SMOKE TEST: FAIL -> Sıralama doğrulaması başarısız.");
+                        return 1;
+                    }
+
+                    // Boş sonuç testi
+                    List<ListingPreviewModel> emptyResult = listingRepo.GetVisibleListingsAsync(new ListingFilterCriteria { SearchQuery = "__NO_MATCH_GAZIDEN_999999__" }).GetAwaiter().GetResult();
+                    if (emptyResult.Count != 0)
+                    {
+                        Console.Error.WriteLine("LISTING READ SMOKE TEST: FAIL -> Boş sonuç testi 0 dönmedi.");
+                        return 1;
+                    }
+
+                    Console.WriteLine("[LISTING-READ] Filters/Search/Sort  : PASS (Brand=" + byBrand.Count + ", Model=" + byModel.Count + ", Empty=0)");
+
+                    // Toplu kapak görseli + decode testi
+                    int[] allIds = new int[visibleListings.Count];
+                    for (int i = 0; i < visibleListings.Count; i++)
+                    {
+                        allIds[i] = visibleListings[i].Id;
+                    }
+
+                    Dictionary<int, ListingBinaryImage> covers = listingRepo.GetCoverImagesByListingIdsAsync(allIds).GetAwaiter().GetResult();
+                    int decodedCount = 0;
+                    foreach (ListingBinaryImage cov in covers.Values)
+                    {
+                        using (Bitmap bmp = ListingImageDecoder.DecodeToOwnedBitmap(cov.ImageData, ListingImageDecoder.DefaultCardMaxWidth, ListingImageDecoder.DefaultCardMaxHeight))
+                        {
+                            if (bmp != null)
+                            {
+                                decodedCount++;
+                            }
+                        }
+                    }
+
+                    if (covers.Count == 0 || decodedCount == 0)
+                    {
+                        Console.Error.WriteLine("LISTING READ SMOKE TEST: FAIL -> Kapak görselleri okunamadı veya decode edilemedi.");
+                        return 1;
+                    }
+
+                    Console.WriteLine("[LISTING-READ] Cover Batch/Decode   : PASS (Fetched=" + covers.Count + ", Decoded=" + decodedCount + ")");
+
+                    // İlan detayı + galeri display_order sırası
+                    ListingDetailModel detail = listingRepo.GetVisibleListingDetailByIdAsync(sample.Id).GetAwaiter().GetResult();
+                    if (detail == null || detail.Preview == null || detail.Preview.Id != sample.Id)
+                    {
+                        Console.Error.WriteLine("LISTING READ SMOKE TEST: FAIL -> Görünür ilan detayı okunamadı.");
+                        return 1;
+                    }
+
+                    List<ListingBinaryImage> gallery = listingRepo.GetVisibleGalleryImagesByListingIdAsync(sample.Id).GetAwaiter().GetResult();
+                    for (int i = 1; i < gallery.Count; i++)
+                    {
+                        if (gallery[i].DisplayOrder < gallery[i - 1].DisplayOrder)
+                        {
+                            Console.Error.WriteLine("LISTING READ SMOKE TEST: FAIL -> Galeri display_order sırası bozuk.");
+                            return 1;
+                        }
+                    }
+
+                    Console.WriteLine("[LISTING-READ] Detail & Gallery     : PASS (Listing=#" + detail.Preview.Id + ", GalleryImages=" + gallery.Count + ")");
+
+                    // Toplu favori ID sorgusu (salt okunur)
+                    HashSet<int> favIds = favoriteRepo.GetFavoriteListingIdsAsync(sample.OwnerId, allIds).GetAwaiter().GetResult();
+                    bool isFav = favoriteRepo.IsFavoriteAsync(sample.OwnerId, sample.Id).GetAwaiter().GetResult();
+                    Console.WriteLine("[LISTING-READ] Favorites ReadOnly   : PASS (BatchCount=" + favIds.Count + ", SampleIsFav=" + isFav + ")");
+                }
+
+                // Bulunmayan ilan ID + iptal edilmiş CancellationToken testi
+                ListingDetailModel missingDetail = listingRepo.GetVisibleListingDetailByIdAsync(int.MaxValue).GetAwaiter().GetResult();
+                if (missingDetail != null)
+                {
+                    Console.Error.WriteLine("LISTING READ SMOKE TEST: FAIL -> Bulunmayan ID için null dönmedi.");
+                    return 1;
+                }
+
+                bool cancelObserved = false;
+                using (CancellationTokenSource cancelledCts = new CancellationTokenSource())
+                {
+                    cancelledCts.Cancel();
+                    try
+                    {
+                        listingRepo.GetVisibleListingsCountAsync(cancelledCts.Token).GetAwaiter().GetResult();
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        cancelObserved = true;
+                    }
+                }
+
+                if (!cancelObserved)
+                {
+                    Console.Error.WriteLine("LISTING READ SMOKE TEST: FAIL -> CancellationToken iptali gözlemlenmedi.");
+                    return 1;
+                }
+
+                Console.WriteLine("[LISTING-READ] MissingId & Cancel   : PASS");
+                Console.WriteLine("LISTING READ SMOKE TEST: PASS");
+                return 0;
+            }
+            catch (InvalidOperationException ex)
+            {
+                Console.Error.WriteLine("LISTING READ SMOKE TEST: FAIL -> " + ex.Message);
+                return 1;
+            }
+            catch (Exception ex)
+            {
+                DatabaseErrorInfo err = PostgresErrorTranslator.Translate(ex);
+                Console.Error.WriteLine("LISTING READ SMOKE TEST: FAIL -> " + err.UserMessage);
+                return 1;
+            }
+            finally
+            {
+                if (container != null)
+                {
+                    container.Dispose();
+                    Console.WriteLine("[LISTING-READ] Resource Disposal    : Completed");
+                }
+
+                Console.Out.Flush();
+                Console.Error.Flush();
+            }
+        }
+
+        private static int? FindAnyHiddenOrPassiveOwnerListingIdReadOnly(DbConnectionFactory factory)
+        {
+            const string sql = "SELECT d.listing_id FROM public.vw_listing_details d WHERE d.is_publicly_visible = FALSE ORDER BY d.listing_id ASC LIMIT 1;";
+            using (NpgsqlConnection conn = factory.OpenConnectionAsync().GetAwaiter().GetResult())
+            using (NpgsqlCommand cmd = factory.CreateCommand(conn, sql))
+            {
+                object scalar = cmd.ExecuteScalarAsync().GetAwaiter().GetResult();
+                if (scalar == null || scalar == DBNull.Value)
+                {
+                    return null;
+                }
+
+                return Convert.ToInt32(scalar);
             }
         }
 

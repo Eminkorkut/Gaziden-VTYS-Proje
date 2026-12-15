@@ -135,6 +135,8 @@
     <Compile Include="Models\ListingDetailModel.cs" />
     <Compile Include="Models\ListingGalleryImageModel.cs" />
     <Compile Include="Models\ListingDraftModel.cs" />
+    <Compile Include="Models\ListingFilterCriteria.cs" />
+    <Compile Include="Models\ListingBinaryImage.cs" />
     <Compile Include="Models\ListingStatus.cs" />
     <Compile Include="Models\ListingModerationStatus.cs" />
     <Compile Include="Models\ListingEditorMode.cs" />
@@ -157,9 +159,12 @@
     <Compile Include="Data\Postgres\PostgresErrorTranslator.cs" />
     <Compile Include="Data\Postgres\AuthRepository.cs" />
     <Compile Include="Data\Postgres\CatalogRepository.cs" />
+    <Compile Include="Data\Postgres\ListingRepository.cs" />
+    <Compile Include="Data\Postgres\FavoriteRepository.cs" />
     <Compile Include="Services\IAuthService.cs" />
     <Compile Include="Services\AuthService.cs" />
     <Compile Include="Services\CatalogService.cs" />
+    <Compile Include="Services\ListingService.cs" />
     <Compile Include="Services\AppServiceContainer.cs" />
     <Compile Include="Services\Reports\IReportService.cs" />
     <Compile Include="Services\Reports\InMemoryReportService.cs" />

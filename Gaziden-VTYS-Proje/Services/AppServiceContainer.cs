@@ -22,6 +22,9 @@ namespace Gaziden_VTYS_Proje.Services
         public IAuthService AuthService { get; private set; }
         public CatalogRepository CatalogRepository { get; private set; }
         public CatalogService CatalogService { get; private set; }
+        public ListingRepository ListingRepository { get; private set; }
+        public FavoriteRepository FavoriteRepository { get; private set; }
+        public ListingService ListingService { get; private set; }
 
         public AppServiceContainer(DatabaseConfig databaseConfig)
         {
@@ -38,6 +41,9 @@ namespace Gaziden_VTYS_Proje.Services
             AuthService = new AuthService(AuthRepository, PasswordHasher, SessionManager);
             CatalogRepository = new CatalogRepository(ConnectionFactory);
             CatalogService = new CatalogService(CatalogRepository, SessionManager);
+            ListingRepository = new ListingRepository(ConnectionFactory);
+            FavoriteRepository = new FavoriteRepository(ConnectionFactory);
+            ListingService = new ListingService(ListingRepository, FavoriteRepository, SessionManager, AuthService);
         }
 
         /// <summary>

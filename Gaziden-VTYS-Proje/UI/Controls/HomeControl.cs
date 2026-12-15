@@ -1,30 +1,64 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Drawing;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
+using Gaziden_VTYS_Proje.Security;
+using Gaziden_VTYS_Proje.Services;
 using Gaziden_VTYS_Proje.UI.Theme;
 
 namespace Gaziden_VTYS_Proje.UI.Controls
 {
     public partial class HomeControl : UserControl
     {
+        private sealed class FilterOptionItem
+        {
+            public int? Id { get; private set; }
+            public string Label { get; private set; }
+
+            public FilterOptionItem(int? id, string label)
+            {
+                Id = id;
+                Label = label ?? string.Empty;
+            }
+
+            public override string ToString()
+            {
+                return Label;
+            }
+        }
+
         private const string AllOption = "Tümü";
         private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
 
         private readonly List<ListingPreviewModel> _allListings = new List<ListingPreviewModel>();
+        private readonly List<Image> _ownedCardImages = new List<Image>();
         private InMemoryListingStore _listingStore;
         private InMemoryFavoriteStore _favoriteStore;
         private InMemoryUserStore _userStore;
+        private ListingService _listingService;
+        private CatalogService _catalogService;
+        private SessionManager _sessionManager;
+        private bool _isPostgresMode;
+        private bool _postgresFiltersInitialized;
+        private long _totalVisibleCount;
+        private long _requestSequence;
+        private long _modelRequestSequence;
+        private CancellationTokenSource _loadCts;
+        private CancellationTokenSource _modelCts;
         private string _searchQuery = string.Empty;
         private bool _isInitializing;
         private bool _dataLoaded;
 
         public event EventHandler<ListingPreviewModel> ListingSelected;
         public event EventHandler SearchResetRequested;
+        public event EventHandler SessionInvalidated;
 
         public HomeControl()
         {
@@ -74,10 +108,427 @@ namespace Gaziden_VTYS_Proje.UI.Controls
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
-            if (!IsInDesignMode() && !_dataLoaded)
+            if (IsInDesignMode() || _dataLoaded)
+            {
+                return;
+            }
+
+            if (_isPostgresMode)
+            {
+                BeginPostgresInitialize();
+            }
+            else
             {
                 InitializeListingsData();
             }
+        }
+
+        public void SetPostgresServices(
+            ListingService listingService,
+            CatalogService catalogService,
+            SessionManager sessionManager)
+        {
+            if (listingService == null)
+            {
+                throw new ArgumentNullException("listingService");
+            }
+
+            if (catalogService == null)
+            {
+                throw new ArgumentNullException("catalogService");
+            }
+
+            if (sessionManager == null)
+            {
+                throw new ArgumentNullException("sessionManager");
+            }
+
+            _listingService = listingService;
+            _catalogService = catalogService;
+            _sessionManager = sessionManager;
+            _isPostgresMode = true;
+            _listingStore = null;
+            _favoriteStore = null;
+            _userStore = null;
+        }
+
+        public void CancelPendingOperations()
+        {
+            CancelTokenSourceSafely(_loadCts);
+            CancelTokenSourceSafely(_modelCts);
+        }
+
+        public async Task RefreshPostgresAsync()
+        {
+            if (!_isPostgresMode || IsDisposed)
+            {
+                return;
+            }
+
+            if (!_postgresFiltersInitialized)
+            {
+                await InitializePostgresDataAsync();
+                return;
+            }
+
+            await ApplyPostgresFiltersAsync();
+        }
+
+        private async void BeginPostgresInitialize()
+        {
+            await InitializePostgresDataAsync();
+        }
+
+        private async Task InitializePostgresDataAsync()
+        {
+            if (!_isPostgresMode || IsDisposed)
+            {
+                return;
+            }
+
+            _isInitializing = true;
+            try
+            {
+                PopulateSortOptions();
+                PopulateStaticPostgresFilters();
+                cmbBrand.Items.Clear();
+                cmbBrand.Items.Add(new FilterOptionItem(null, AllOption));
+                cmbBrand.SelectedIndex = 0;
+
+                cmbModel.Items.Clear();
+                cmbModel.Items.Add(new FilterOptionItem(null, AllOption));
+                cmbModel.SelectedIndex = 0;
+
+                cmbCity.Items.Clear();
+                cmbCity.Items.Add(new FilterOptionItem(null, AllOption));
+                cmbCity.SelectedIndex = 0;
+
+                nudMinPrice.Value = 0;
+                nudMaxPrice.Value = 0;
+                _dataLoaded = true;
+            }
+            finally
+            {
+                _isInitializing = false;
+            }
+
+            CancellationTokenSource cts = ReplaceCancellationSource(ref _loadCts);
+            try
+            {
+                List<VehicleBrandModel> filterBrands = await _catalogService.GetFilterBrandsAsync(cts.Token);
+                List<CityModel> cities = await _catalogService.GetCitiesAsync(cts.Token);
+
+                if (IsDisposed || !IsHandleCreated || cts.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                _isInitializing = true;
+                try
+                {
+                    cmbBrand.Items.Clear();
+                    cmbBrand.Items.Add(new FilterOptionItem(null, AllOption));
+                    for (int i = 0; i < filterBrands.Count; i++)
+                    {
+                        cmbBrand.Items.Add(new FilterOptionItem(filterBrands[i].Id, filterBrands[i].Name));
+                    }
+                    cmbBrand.SelectedIndex = 0;
+
+                    cmbCity.Items.Clear();
+                    cmbCity.Items.Add(new FilterOptionItem(null, AllOption));
+                    for (int i = 0; i < cities.Count; i++)
+                    {
+                        cmbCity.Items.Add(new FilterOptionItem(cities[i].CityId, cities[i].Name));
+                    }
+                    cmbCity.SelectedIndex = 0;
+                    _postgresFiltersInitialized = true;
+                }
+                finally
+                {
+                    _isInitializing = false;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                RaiseSessionInvalidated();
+                return;
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed)
+                {
+                    lblFilterError.ForeColor = AppTheme.Error;
+                    lblFilterError.Text = ex.Message;
+                }
+            }
+
+            await ApplyPostgresFiltersAsync();
+        }
+
+        private void PopulateStaticPostgresFilters()
+        {
+            cmbMinYear.Items.Clear();
+            cmbMaxYear.Items.Clear();
+            cmbMinYear.Items.Add(AllOption);
+            cmbMaxYear.Items.Add(AllOption);
+
+            int maxYear = DateTime.Today.Year;
+            for (int year = maxYear; year >= 1950; year--)
+            {
+                string y = year.ToString(TrCulture);
+                cmbMinYear.Items.Add(y);
+                cmbMaxYear.Items.Add(y);
+            }
+            cmbMinYear.SelectedIndex = 0;
+            cmbMaxYear.SelectedIndex = 0;
+
+            StringComparer trComparer = StringComparer.Create(TrCulture, true);
+            PopulateDistinctCombo(cmbFuelType, MockVehicleCatalog.FuelTypes, trComparer);
+            PopulateDistinctCombo(cmbTransmission, MockVehicleCatalog.Transmissions, trComparer);
+        }
+
+        private async Task LoadPostgresModelsForSelectedBrandAsync(int? brandId)
+        {
+            long myModelSeq = ++_modelRequestSequence;
+            CancellationTokenSource cts = ReplaceCancellationSource(ref _modelCts);
+
+            _isInitializing = true;
+            try
+            {
+                cmbModel.Items.Clear();
+                cmbModel.Items.Add(new FilterOptionItem(null, AllOption));
+                cmbModel.SelectedIndex = 0;
+            }
+            finally
+            {
+                _isInitializing = false;
+            }
+
+            if (!brandId.HasValue || brandId.Value <= 0)
+            {
+                return;
+            }
+
+            try
+            {
+                List<VehicleModelEntry> models = await _catalogService.GetFilterModelsAsync(brandId.Value, cts.Token);
+                if (IsDisposed || !IsHandleCreated || myModelSeq != _modelRequestSequence || cts.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                _isInitializing = true;
+                try
+                {
+                    cmbModel.Items.Clear();
+                    cmbModel.Items.Add(new FilterOptionItem(null, AllOption));
+                    for (int i = 0; i < models.Count; i++)
+                    {
+                        cmbModel.Items.Add(new FilterOptionItem(models[i].Id, models[i].Name));
+                    }
+                    cmbModel.SelectedIndex = 0;
+                }
+                finally
+                {
+                    _isInitializing = false;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                RaiseSessionInvalidated();
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed && myModelSeq == _modelRequestSequence)
+                {
+                    lblFilterError.ForeColor = AppTheme.Error;
+                    lblFilterError.Text = ex.Message;
+                }
+            }
+        }
+
+        private ListingFilterCriteria BuildPostgresFilterCriteria()
+        {
+            FilterOptionItem brandOpt = cmbBrand.SelectedItem as FilterOptionItem;
+            FilterOptionItem modelOpt = cmbModel.SelectedItem as FilterOptionItem;
+            FilterOptionItem cityOpt = cmbCity.SelectedItem as FilterOptionItem;
+
+            decimal minPrice = nudMinPrice.Value;
+            decimal maxPrice = nudMaxPrice.Value;
+
+            return new ListingFilterCriteria
+            {
+                SearchQuery = _searchQuery,
+                BrandId = brandOpt != null ? brandOpt.Id : null,
+                ModelId = modelOpt != null ? modelOpt.Id : null,
+                MinPrice = minPrice > 0 ? minPrice : (decimal?)null,
+                MaxPrice = maxPrice > 0 ? maxPrice : (decimal?)null,
+                MinModelYear = ParseSelectedYear(cmbMinYear),
+                MaxModelYear = ParseSelectedYear(cmbMaxYear),
+                FuelType = GetSelectedFilterValue(cmbFuelType),
+                Transmission = GetSelectedFilterValue(cmbTransmission),
+                CityId = cityOpt != null ? cityOpt.Id : null,
+                SortBy = ResolveSelectedSortOption()
+            };
+        }
+
+        private ListingSortOption ResolveSelectedSortOption()
+        {
+            string sortOption = cmbSort.SelectedItem as string;
+            switch (sortOption)
+            {
+                case "Fiyat Artan":
+                    return ListingSortOption.PriceAsc;
+                case "Fiyat Azalan":
+                    return ListingSortOption.PriceDesc;
+                case "Model Yılı Artan":
+                    return ListingSortOption.ModelYearAsc;
+                case "Model Yılı Azalan":
+                    return ListingSortOption.ModelYearDesc;
+                case "Kilometre Artan":
+                    return ListingSortOption.MileageAsc;
+                case "Kilometre Azalan":
+                    return ListingSortOption.MileageDesc;
+                default:
+                    return ListingSortOption.Newest;
+            }
+        }
+
+        private async Task ApplyPostgresFiltersAsync()
+        {
+            if (!_isPostgresMode || IsDisposed)
+            {
+                return;
+            }
+
+            lblFilterError.ForeColor = AppTheme.Error;
+            lblFilterError.Text = string.Empty;
+
+            ListingFilterCriteria criteria = BuildPostgresFilterCriteria();
+            string validationError = criteria.Validate();
+            if (validationError != null)
+            {
+                lblFilterError.Text = validationError;
+                return;
+            }
+
+            long mySeq = ++_requestSequence;
+            CancellationTokenSource cts = ReplaceCancellationSource(ref _loadCts);
+            SessionContext activeSession = _sessionManager != null ? _sessionManager.CurrentSession : null;
+
+            lblResultCount.Text = "İlanlar yükleniyor...";
+            HomeListingsResult result = null;
+
+            try
+            {
+                result = await _listingService.GetHomeListingsAsync(criteria, cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (IsDisposed || !IsHandleCreated || mySeq != _requestSequence ||
+                _sessionManager == null || !_sessionManager.IsSessionActive(activeSession))
+            {
+                if (result != null)
+                {
+                    result.DisposeOwnedImages();
+                }
+                return;
+            }
+
+            if (result == null || result.SessionInvalidated)
+            {
+                if (result != null)
+                {
+                    result.DisposeOwnedImages();
+                }
+
+                RaiseSessionInvalidated();
+                return;
+            }
+
+            if (!result.IsSuccess)
+            {
+                result.DisposeOwnedImages();
+                lblResultCount.Text = "İlanlar yüklenemedi";
+                lblFilterError.ForeColor = AppTheme.Error;
+                lblFilterError.Text = string.IsNullOrWhiteSpace(result.ErrorMessage)
+                    ? "İlanlar yüklenirken bir hata oluştu."
+                    : result.ErrorMessage;
+                return;
+            }
+
+            _totalVisibleCount = result.TotalVisibleCount;
+            _allListings.Clear();
+            _allListings.AddRange(result.Listings);
+
+            RenderListings(result.Listings);
+
+            if (!string.IsNullOrWhiteSpace(result.PartialWarning))
+            {
+                lblFilterError.ForeColor = AppTheme.Dark;
+                lblFilterError.Text = result.PartialWarning;
+            }
+        }
+
+        private void RaiseSessionInvalidated()
+        {
+            EventHandler handler = SessionInvalidated;
+            if (handler != null)
+            {
+                handler(this, EventArgs.Empty);
+            }
+        }
+
+        private static CancellationTokenSource ReplaceCancellationSource(ref CancellationTokenSource field)
+        {
+            CancellationTokenSource previous = field;
+            CancellationTokenSource next = new CancellationTokenSource();
+            field = next;
+            CancelTokenSourceSafely(previous);
+            return next;
+        }
+
+        private static void CancelTokenSourceSafely(CancellationTokenSource cts)
+        {
+            if (cts == null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (!cts.IsCancellationRequested)
+                {
+                    cts.Cancel();
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        private void DisposeOwnedCardImages()
+        {
+            for (int i = 0; i < _ownedCardImages.Count; i++)
+            {
+                if (_ownedCardImages[i] != null)
+                {
+                    _ownedCardImages[i].Dispose();
+                }
+            }
+
+            _ownedCardImages.Clear();
         }
 
         public void SetListingStore(InMemoryListingStore store)
@@ -303,29 +754,53 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         public void SetSearchQuery(string query)
         {
-            EnsureDataLoaded();
             _searchQuery = (query ?? string.Empty).Trim();
+            if (_isPostgresMode)
+            {
+                TriggerPostgresSearchOrFilter();
+                return;
+            }
+
+            EnsureDataLoaded();
             ApplyFiltersAndSort();
+        }
+
+        private async void TriggerPostgresSearchOrFilter()
+        {
+            await ApplyPostgresFiltersAsync();
         }
 
         public void ClearAllFilters(bool notifySearchReset)
         {
-            EnsureDataLoaded();
+            if (!_isPostgresMode)
+            {
+                EnsureDataLoaded();
+            }
 
             _isInitializing = true;
             try
             {
                 _searchQuery = string.Empty;
-                cmbBrand.SelectedIndex = 0;
-                UpdateModelFilterOptions(null);
+                if (cmbBrand.Items.Count > 0) cmbBrand.SelectedIndex = 0;
+                if (_isPostgresMode)
+                {
+                    cmbModel.Items.Clear();
+                    cmbModel.Items.Add(new FilterOptionItem(null, AllOption));
+                    cmbModel.SelectedIndex = 0;
+                }
+                else
+                {
+                    UpdateModelFilterOptions(null);
+                }
+
                 nudMinPrice.Value = 0;
                 nudMaxPrice.Value = 0;
-                cmbMinYear.SelectedIndex = 0;
-                cmbMaxYear.SelectedIndex = 0;
-                cmbFuelType.SelectedIndex = 0;
-                cmbTransmission.SelectedIndex = 0;
-                cmbCity.SelectedIndex = 0;
-                cmbSort.SelectedIndex = 0;
+                if (cmbMinYear.Items.Count > 0) cmbMinYear.SelectedIndex = 0;
+                if (cmbMaxYear.Items.Count > 0) cmbMaxYear.SelectedIndex = 0;
+                if (cmbFuelType.Items.Count > 0) cmbFuelType.SelectedIndex = 0;
+                if (cmbTransmission.Items.Count > 0) cmbTransmission.SelectedIndex = 0;
+                if (cmbCity.Items.Count > 0) cmbCity.SelectedIndex = 0;
+                if (cmbSort.Items.Count > 0) cmbSort.SelectedIndex = 0;
                 lblFilterError.Text = string.Empty;
             }
             finally
@@ -342,13 +817,27 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 }
             }
 
-            ApplyFiltersAndSort();
+            if (_isPostgresMode)
+            {
+                TriggerPostgresSearchOrFilter();
+            }
+            else
+            {
+                ApplyFiltersAndSort();
+            }
         }
 
-        private void CmbBrand_SelectedIndexChanged(object sender, EventArgs e)
+        private async void CmbBrand_SelectedIndexChanged(object sender, EventArgs e)
         {
             if (_isInitializing)
             {
+                return;
+            }
+
+            if (_isPostgresMode)
+            {
+                FilterOptionItem selectedBrandOpt = cmbBrand.SelectedItem as FilterOptionItem;
+                await LoadPostgresModelsForSelectedBrandAsync(selectedBrandOpt != null ? selectedBrandOpt.Id : null);
                 return;
             }
 
@@ -356,18 +845,30 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             UpdateModelFilterOptions(selectedBrand);
         }
 
-        private void CmbSort_SelectedIndexChanged(object sender, EventArgs e)
+        private async void CmbSort_SelectedIndexChanged(object sender, EventArgs e)
         {
             if (_isInitializing || !_dataLoaded)
             {
                 return;
             }
 
+            if (_isPostgresMode)
+            {
+                await ApplyPostgresFiltersAsync();
+                return;
+            }
+
             ApplyFiltersAndSort();
         }
 
-        private void BtnFilter_Click(object sender, EventArgs e)
+        private async void BtnFilter_Click(object sender, EventArgs e)
         {
+            if (_isPostgresMode)
+            {
+                await ApplyPostgresFiltersAsync();
+                return;
+            }
+
             ApplyFiltersAndSort();
         }
 
@@ -517,16 +1018,28 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private void RenderListings(List<ListingPreviewModel> listings)
         {
+            long totalForLabel = _isPostgresMode ? _totalVisibleCount : _allListings.Count;
             lblResultCount.Text = string.Format(
                 TrCulture,
                 "{0} ilan gösteriliyor (Toplam: {1})",
                 listings.Count,
-                _allListings.Count);
+                totalForLabel);
 
             flpListings.SuspendLayout();
             try
             {
                 ClearListingCards();
+
+                if (_isPostgresMode)
+                {
+                    for (int i = 0; i < listings.Count; i++)
+                    {
+                        if (listings[i] != null && listings[i].CoverImage != null)
+                        {
+                            _ownedCardImages.Add(listings[i].CoverImage);
+                        }
+                    }
+                }
 
                 if (listings.Count == 0)
                 {
@@ -541,7 +1054,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 foreach (ListingPreviewModel item in listings)
                 {
                     ListingCardControl card = new ListingCardControl();
-                    card.AutoToggleModelOnFavoriteClick = _favoriteStore == null;
+                    card.AutoToggleModelOnFavoriteClick = !_isPostgresMode && _favoriteStore == null;
                     card.BindListing(item);
                     card.ListingClicked += Card_ListingClicked;
                     card.FavoriteToggled += Card_FavoriteToggled;
@@ -575,6 +1088,11 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
                 ctrl.Dispose();
             }
+
+            if (_isPostgresMode)
+            {
+                DisposeOwnedCardImages();
+            }
         }
 
         private void Card_ListingClicked(object sender, int listingId)
@@ -594,6 +1112,13 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private void Card_FavoriteToggled(object sender, int listingId)
         {
+            if (_isPostgresMode)
+            {
+                lblFilterError.ForeColor = AppTheme.Dark;
+                lblFilterError.Text = "Favori ekleme ve kaldırma işlemleri Faz 6.4.5 kapsamında etkinleştirilecektir.";
+                return;
+            }
+
             if (_favoriteStore != null && _listingStore != null)
             {
                 bool isNowFavorite;

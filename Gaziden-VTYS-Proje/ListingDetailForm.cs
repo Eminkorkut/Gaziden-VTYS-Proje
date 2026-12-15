@@ -3,9 +3,13 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Drawing;
 using System.Globalization;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
+using Gaziden_VTYS_Proje.Security;
+using Gaziden_VTYS_Proje.Services;
 using Gaziden_VTYS_Proje.UI.Theme;
 
 namespace Gaziden_VTYS_Proje
@@ -20,12 +24,20 @@ namespace Gaziden_VTYS_Proje
         private InMemoryFavoriteStore _favoriteStore;
         private InMemoryUserStore _userStore;
         private SessionContext _viewerSession;
+        private ListingService _listingService;
+        private SessionManager _sessionManager;
+        private bool _isPostgresMode;
+        private int _postgresListingId;
+        private bool _ownsGalleryImages;
+        private CancellationTokenSource _loadCts;
         private int _currentUserId;
         private int _currentImageIndex;
         private bool _isPhoneVisible;
         private Label _lblListingStatus;
 
         public event EventHandler<int> FavoriteStateChanged;
+
+        public bool SessionInvalidated { get; private set; }
 
         public int CurrentImageIndex
         {
@@ -96,6 +108,161 @@ namespace Gaziden_VTYS_Proje
             if (detail != null)
             {
                 BindDetail(detail);
+            }
+        }
+
+        public ListingDetailForm(
+            ListingService listingService,
+            SessionManager sessionManager,
+            int listingId)
+            : this()
+        {
+            if (listingService == null)
+            {
+                throw new ArgumentNullException("listingService");
+            }
+
+            if (sessionManager == null)
+            {
+                throw new ArgumentNullException("sessionManager");
+            }
+
+            _listingService = listingService;
+            _sessionManager = sessionManager;
+            _isPostgresMode = true;
+            _postgresListingId = listingId;
+            _ownsGalleryImages = true;
+            _viewerSession = sessionManager.CurrentSession;
+            _currentUserId = _viewerSession != null ? _viewerSession.UserId : 0;
+
+            lblListingTitle.Text = "İlan detayları yükleniyor...";
+            Shown += ListingDetailForm_Shown;
+            FormClosing += ListingDetailForm_FormClosing;
+        }
+
+        private async void ListingDetailForm_Shown(object sender, EventArgs e)
+        {
+            if (!_isPostgresMode || IsInDesignMode())
+            {
+                return;
+            }
+
+            await LoadPostgresDetailAsync();
+        }
+
+        private async Task LoadPostgresDetailAsync()
+        {
+            CancellationTokenSource cts = new CancellationTokenSource();
+            _loadCts = cts;
+            UseWaitCursor = true;
+
+            ListingDetailReadResult result = null;
+            try
+            {
+                result = await _listingService.GetListingDetailAsync(_postgresListingId, cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    UseWaitCursor = false;
+                }
+            }
+
+            if (IsDisposed || !IsHandleCreated)
+            {
+                if (result != null)
+                {
+                    result.DisposeOwnedImages();
+                }
+                return;
+            }
+
+            if (result == null || result.SessionInvalidated)
+            {
+                if (result != null)
+                {
+                    result.DisposeOwnedImages();
+                }
+
+                SessionInvalidated = true;
+                MessageBox.Show(
+                    this,
+                    result != null && !string.IsNullOrWhiteSpace(result.ErrorMessage)
+                        ? result.ErrorMessage
+                        : "Oturumunuz geçersiz hale geldi. Lütfen tekrar giriş yapın.",
+                    "Gaziden — Oturum",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                Close();
+                return;
+            }
+
+            if (!result.IsSuccess || result.Detail == null)
+            {
+                result.DisposeOwnedImages();
+                MessageBox.Show(
+                    this,
+                    string.IsNullOrWhiteSpace(result.ErrorMessage)
+                        ? "Seçilen ilan bulunamadı veya artık yayında değil."
+                        : result.ErrorMessage,
+                    "Gaziden",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                Close();
+                return;
+            }
+
+            DisposeOwnedGalleryImages();
+            BindDetail(result.Detail);
+        }
+
+        private void ListingDetailForm_FormClosing(object sender, FormClosingEventArgs e)
+        {
+            if (_loadCts != null)
+            {
+                try
+                {
+                    _loadCts.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            base.OnFormClosed(e);
+
+            if (_loadCts != null)
+            {
+                _loadCts.Dispose();
+                _loadCts = null;
+            }
+
+            DisposeOwnedGalleryImages();
+        }
+
+        private void DisposeOwnedGalleryImages()
+        {
+            if (!_ownsGalleryImages || _detail == null || _detail.GalleryImages == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < _detail.GalleryImages.Count; i++)
+            {
+                ListingGalleryImageModel img = _detail.GalleryImages[i];
+                if (img != null && img.LocalImage != null)
+                {
+                    img.LocalImage.Dispose();
+                    img.LocalImage = null;
+                }
             }
         }
 
@@ -715,6 +882,17 @@ namespace Gaziden_VTYS_Proje
         {
             if (_detail == null || _detail.Preview == null)
             {
+                return;
+            }
+
+            if (_isPostgresMode)
+            {
+                MessageBox.Show(
+                    this,
+                    "Favori ekleme ve kaldırma işlemleri Faz 6.4.5 kapsamında etkinleştirilecektir.",
+                    "Gaziden",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
                 return;
             }
 

@@ -263,7 +263,80 @@ namespace Gaziden_VTYS_Proje
             RefreshInputBorders();
             ShowValidationMessage("Kimlik doğrulama başarılı.", isError: false);
 
+            if (result.TargetRoute == AuthTargetRoute.UserWorkspace)
+            {
+                OpenAuthenticatedMainForm();
+                return;
+            }
+
             ShowAuthenticatedTransitionNotice(result);
+        }
+
+        private void OpenAuthenticatedMainForm()
+        {
+            bool reopenLogin = false;
+            bool invalidated = false;
+
+            try
+            {
+                Hide();
+
+                using (MainForm mainForm = new MainForm(_serviceContainer))
+                {
+                    mainForm.ShowDialog();
+                    reopenLogin = mainForm.ClosedByLogout || mainForm.ClosedBySessionInvalidation;
+                    invalidated = mainForm.ClosedBySessionInvalidation;
+                }
+            }
+            catch (Exception ex)
+            {
+                reopenLogin = true;
+                if (_serviceContainer != null && _serviceContainer.AuthService != null)
+                {
+                    _serviceContainer.AuthService.Logout();
+                }
+
+                if (!IsDisposed)
+                {
+                    Show();
+                    Activate();
+                    MessageBox.Show(
+                        this,
+                        "Ana ekran açılırken bir hata oluştu.\n\n" + ex.Message,
+                        "Gaziden — Hata",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                }
+            }
+            finally
+            {
+                if (_serviceContainer != null && _serviceContainer.AuthService != null)
+                {
+                    _serviceContainer.AuthService.Logout();
+                }
+            }
+
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            if (reopenLogin)
+            {
+                txtPassword.Clear();
+                Show();
+                Activate();
+                ShowValidationMessage(
+                    invalidated
+                        ? "Oturumunuz geçersiz hale geldi. Lütfen tekrar giriş yapın."
+                        : "Oturumunuz güvenli şekilde sonlandırıldı.",
+                    isError: invalidated);
+                txtPassword.Focus();
+            }
+            else
+            {
+                Close();
+            }
         }
 
         private void ShowAuthenticatedTransitionNotice(LoginResult result)

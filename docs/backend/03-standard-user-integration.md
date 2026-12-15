@@ -56,3 +56,77 @@ powershell -ExecutionPolicy Bypass -File database\setup\test_catalog_smoke.ps1 -
 
 - **Tamamlanan çevrimdışı doğrulamalar:** Debug ve Release MSBuild (`0` hata, `0` uyarı), `CatalogRepository` / `CatalogService` null-guard, geçersiz ID, `PlateCode`, `CancellationToken`, oturum reddi, tek `DbConnectionFactory`, `--catalog-smoke-test` boş ortam değişkeni reddi, Faz 6.3 çevrimdışı regresyonları (`27/27 PASS`).
 - **Kullanıcı tarafından çalıştırılacak canlı doğrulamalar:** `test_catalog_smoke.ps1 -Configuration Release` ve `test_connection_smoke.ps1 -Configuration Release` (canlı `gaziden_db` üzerinde henüz çalıştırılmamıştır).
+
+
+---
+
+## Faz 6.4.3 — MainForm, Ana Sayfa ve İlan Detayları PostgreSQL Entegrasyonu
+
+### 1. Yeni ve Güncellenen Bileşenler
+
+| Bileşen | Dosya Yolu | Sorumluluk |
+|---|---|---|
+| Filtre / Sıralama Modeli | `Gaziden-VTYS-Proje/Models/ListingFilterCriteria.cs` | `ListingSortOption` (7 sıralama seçeneği) ve `ListingFilterCriteria` + `Validate()` |
+| Görsel Modeli ve Decoder | `Gaziden-VTYS-Proje/Models/ListingBinaryImage.cs` | `ListingBinaryImage` ve `ListingImageDecoder.DecodeToOwnedBitmap` (`MemoryStream`'den bağımsız güvenli `Bitmap`, bozuk veride `null`) |
+| İlan Okuma Repository | `Gaziden-VTYS-Proje/Data/Postgres/ListingRepository.cs` | `vw_visible_listings`, `vw_listing_details` (`is_publicly_visible = TRUE`) ve `listing_images` (toplu 50'lik parçalarla `display_order = 1` kapak + galeri) salt okunur sorguları |
+| Favori Okuma Repository | `Gaziden-VTYS-Proje/Data/Postgres/FavoriteRepository.cs` | `GetFavoriteListingIdsAsync` (`ANY(@listing_ids)`) ve `IsFavoriteAsync` (yalnızca `SELECT`; yazma Faz 6.4.5'te) |
+| İlan Servisi | `Gaziden-VTYS-Proje/Services/ListingService.cs` | `GetHomeListingsAsync` ve `GetListingDetailAsync`; canlı `ValidateCurrentSessionAsync`, toplu favori/kapak yükleme, tek arka plan `Task.Run` ile sıralı görsel decode, kısmi görsel hatası ayrımı |
+| Ekran Entegrasyonları | `LoginForm.cs`, `MainForm.cs`, `HomeControl.cs`, `ListingDetailForm.cs` | Gerçek `User` oturumu → `MainForm(AppServiceContainer)` → gerçek PostgreSQL `HomeControl` & `ListingDetailForm`; `Admin` oturumu Faz 6.5'e kadar geçici bildirimde kalır |
+
+### 2. Görünürlük, Arama, Filtreleme ve Sıralama Politikası
+
+- **Görünürlük:** `public.vw_visible_listings` tek doğruluk kaynağıdır (`Active` + `Unrestricted` + aktif satıcı). Detay sorgusu `public.vw_listing_details WHERE listing_id = @id AND is_publicly_visible = TRUE` koşulunu uygular; görünür olmayan ilanların satıcı telefonu, açıklaması veya galerisi UI'ya taşınmaz.
+- **Arama:** `%`, `_`, `\` karakterleri `EscapeLikePattern` ile kaçırılır; PostgreSQL tarafında `LOWER(TRANSLATE(col, 'Iİ', 'ıi')) LIKE LOWER(TRANSLATE(@search_pattern, 'Iİ', 'ıi')) ESCAPE '\'` ile `tr-TR` uyumlu arama yapılır.
+- **Sıralama:** Yalnızca `ListingRepository.ResolveOrderByClause` beyaz listesindeki sabit `ORDER BY` ifadeleri kullanılır; eşitlik durumunda `vl.listing_id DESC` deterministik ikinci sıralaması uygulanır.
+
+### 3. Görsel Sahipliği ve N+1 Önleme
+
+- Liste sorgusu `BYTEA` çekmez; ardından en fazla 50'şerlik parçalar halinde `listing_images INNER JOIN vw_visible_listings WHERE display_order = 1` ile yalnızca kapak görselleri tek/parçalı sorguda alınır.
+- PostgreSQL modunda `HomeControl` kendi `_ownedCardImages` listesini, `ListingDetailForm` ise `_ownsGalleryImages = true` ile kendi galeri `Bitmap` nesnelerini sahiplenir ve yeniden çizimde/kapanışta `Dispose` eder. Mock modunda görsel sahipliği store'da kalmaya devam eder.
+
+### 4. Oturum Güvenliği, Logout ve Mock/Admin Uyumluluğu
+
+- Her `GetHomeListingsAsync` ve `GetListingDetailAsync` çağrısında `IAuthService.ValidateCurrentSessionAsync()` ile canlı hesap durumu doğrulanır; ayrıca işlem başında yakalanan `SessionId` sonuç UI'ya yazılmadan önce tekrar kontrol edilir.
+- `MainForm` Çıkış Yap butonuyla `ClosedByLogout = true`, aktif sorgu iptali, `AuthService.Logout()` ve `LoginForm`'a dönüş sağlar; pencere `X` kapanışı uygulamayı temiz biçimde sonlandırır (`AppServiceContainer` yalnızca uygulama kapanışında `Dispose` edilir).
+- `MyListingsControl`, `FavoritesControl`, `ProfileControl` ve `CreateListingForm` gerçek kullanıcıya Mock veri göstermez; Faz 6.4.4/6.4.5/6.4.6 geçiş bildirimi verir.
+- `ListingDetailForm`'un mevcut 5 Mock constructor'ı Admin `ListingManagementControl` uyumluluğu için korunmuştur.
+- Not: Ortak `gaziden_app` rolü kullanıcı bazlı PostgreSQL güvenlik sınırı (RLS) sağlamaz; kullanıcı izolasyonu `SessionManager` + `AuthService` + SQL görünürlük/sahiplik koşullarıyla sağlanır.
+
+### 5. Native İlan Okuma Smoke Test Komutu
+
+```powershell
+powershell -ExecutionPolicy Bypass -File database\setup\test_listing_read_smoke.ps1 -Configuration Release
+```
+
+### 6. Doğrulama Sonuçları (Faz 6.4.3)
+
+#### A. Doğrulanmış Native ve Otomatik Test Sonuçları
+- **`test_listing_read_smoke.ps1 -Configuration Release`:** **PASS** (`Process Exit Code: 0`)
+  - `Database / Role`: `gaziden_db / gaziden_app`
+  - `Visible Listings`: `14 / 14` (`vw_visible_listings` ile birebir uyumlu)
+  - `Hidden Listing Guard`: **PASS** (`listing_id = 1011 -> null`)
+  - `Filters / Search / Sort`: **PASS**
+  - `Cover Batch / Image Decode`: `14 / 14` okuma, `14 / 14` decode
+  - `Detail & Gallery`: **PASS**
+  - `Favorites ReadOnly`: **PASS** (`BatchCount = 3`)
+  - `MissingId & Cancel`: **PASS**
+  - `Resource Disposal`: **Completed**
+- **`test_catalog_smoke.ps1 -Configuration Release`:** **PASS**
+- **`test_connection_smoke.ps1 -Configuration Release`:** **8/8 checkpoint PASS**
+- **Çevrimdışı testler:** **48/48 PASS** (`10/10` Faz 6.4.3 + `11/11` Faz 6.4.2 + `27/27` Faz 6.3).
+- **Debug ve Release MSBuild:** `0` hata, `0` uyarı.
+
+#### B. Kullanıcı Tarafından Onaylanan Manuel WinForms Testleri
+Aşağıdaki senaryolar kullanıcı tarafından canlı WinForms uygulamasında doğrulanmış ve onaylanmıştır:
+- Gerçek standart kullanıcı girişi, gerçek `MainForm` erişimi ve kullanıcı adı/oturum bilgilerinin görüntülenmesi.
+- PostgreSQL ilanlarının listelenmesi, arama, filtreleme, sıralama ve hızlı filtre değişikliklerinde asenkron yönetim.
+- İlan detayları, fotoğraf galerisi, satıcı bilgileri ve telefon gösterme/gizleme.
+- Favori durumunun okunması ve favori yazma işlemlerinin engellenmesi.
+- Henüz entegre edilmemiş Mock ekranların (`MyListings`, `Favorites`, `Profile`, `İlan Ver`) erişim kontrolü.
+- `Logout`, ikinci kullanıcıyla giriş ve kullanıcı oturumları arasında veri izolasyonu.
+- Aktif hesabın pasifleştirilmesi sonrası oturumun sonlandırılması ve `session.test@example.com` geçici test hesabının temizlenmesi *(Not: Hesap pasifleştirme ve geçici hesap temizliği için bağımsız SQL çıktısı paylaşılmamış olup kullanıcı onaylı manuel test sonucu olarak kaydedilmiştir).*
+- Yönetici (`Admin`) hesabının Mock `AdminForm`'a yönlendirilmemesi.
+
+#### C. Sonraki Fazlara Bırakılan Kapsam ve Kontrollü Testler
+- Görünür olmayan kendi ilanlarına erişim politikası: **Faz 6.4.4** kapsamında genişletilecektir.
+- Pasif katalog senaryosu, uzun süreli bellek tüketimi, GDI+ kaynak yönetimi ve aktif oturum sırasında rol değişikliği testleri: **Faz 6.4.7** kontrollü test kapsamına alınmıştır.
