@@ -132,8 +132,10 @@ namespace Gaziden_VTYS_Proje.Data.Postgres
                     ReportCheckpoint(checkpointCallback, "CHECKPOINT 7: View query verification");
                 }
 
+                string expectedDatabase = _config.Database;
                 result.IsSuccess =
-                    string.Equals(result.DatabaseName, DatabaseConfig.DefaultDatabase, StringComparison.Ordinal) &&
+                    !string.IsNullOrWhiteSpace(expectedDatabase) &&
+                    string.Equals(result.DatabaseName, expectedDatabase, StringComparison.Ordinal) &&
                     string.Equals(result.CurrentUser, DatabaseConfig.DefaultApplicationRole, StringComparison.Ordinal) &&
                     result.SelectOneResult == 1 &&
                     string.Equals(result.TransactionIsolation, "read committed", StringComparison.OrdinalIgnoreCase);
