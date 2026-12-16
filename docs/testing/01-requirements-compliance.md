@@ -72,7 +72,7 @@ Kaynak SQL dosyalarından (`database/01_schema.sql` – `08_report_queries.sql` 
 | **G-11** | Yönetici ekranları, moderasyon ve katalog yönetimi | **Karşılandı** | `AdminForm.cs`, `AdminDashboardControl.cs`, `UserManagementControl.cs`, `ListingManagementControl.cs`, `VehicleManagementControl.cs`, `ReportsControl.cs` | `test_admin_regression.ps1`: **7/7 PASS** + kullanıcı manuel WinForms onayı |
 | **G-12** | Mock/Önizleme bağımlılıklarının tamamen kaldırılması | **Karşılandı** | Faz 6.6 (`Data/Mock` ve `Services/Reports` silindi, `VehicleDomainOptions.cs` eklendi) | Mock referans taraması `0` eşleşme; Designer `21/21 PASS`; `test_full_regression.ps1`: **8/8 + 7/7 PASS** (`46,94 s`) |
 | **G-13** | Temiz derleme (Debug & Release) ve Windows Forms kararlılığı | **Karşılandı** | `Gaziden-VTYS-Proje.csproj` | Debug & Release MSBuild: **0 hata, 0 uyarı** |
-| **G-14** | Repository kök `README.md` (kurulum, çalıştırma ve teslim rehberi) | **Kısmi / Eksik** | Yalnızca `database/README.md` ve `docs/` mevcut | Kök dizinde `README.md` dosyası bulunmuyor (Faz 7.2/7.3'te eklenmeli) |
+| **G-14** | Repository kök `README.md` (kurulum, çalıştırma ve teslim rehberi) | **Karşılandı** *(Faz 7.2)* | `README.md`, `database/README.md`, `docs/testing/02-clean-installation.md` | Kök `README.md` ve `install_clean_database.ps1` eklendi; `gaziden_test` `28,4 s` temiz kurulum + `54/54` SQL testi PASS |
 
 ---
 
@@ -81,15 +81,13 @@ Kaynak SQL dosyalarından (`database/01_schema.sql` – `08_report_queries.sql` 
 ### Kritik (0)
 - Kritik seviyede eksik veya bloklayıcı hata tespit edilmemiştir.
 
-### Orta (2)
-1. **Kök dizinde `README.md` bulunmaması:** Proje kurulum adımları, `GAZIDEN_DB_CONN` yapılandırması, uygulama çalıştırma ve regresyon test komutlarını özetleyen kök `README.md` henüz oluşturulmamıştır (yalnızca `database/README.md` mevcuttur). BMT-311 teslim ve değerlendirme paketi için eklenmesi önerilir.
-2. **Canlı regresyonda bilinçli `SKIPPED` bırakılan 2 senaryo:**
-   - *Pasif kategori testi* (canlı seed verisinde yalnızca 1 aktif kategori `Otomobil` bulunduğu için).
-   - *Son aktif Admin koruma testi* (canlı seed admin hesaplarını değiştirmemek için; ancak Faz 5 SQL + eşzamanlı `psql` Senaryo A ile ayrıca doğrulanmıştır).
+### Orta (0 — Tümü Faz 7.2–7.3'te Kapatıldı)
+1. ~~**Kök dizinde `README.md` bulunmaması:**~~ **Kapatıldı (Faz 7.2)** — Kök `README.md` oluşturuldu ve `gaziden_test` temiz kurulumu doğrulandı.
+2. ~~**Canlı regresyonda bilinçli `SKIPPED` bırakılan 2 senaryo:**~~ **Kapatıldı (Faz 7.3)** — *Pasif kategori* (`1.1–1.4`) ve *son aktif Admin* (`2.1–2.5`) senaryoları `database/tests/phase7_3_skipped_edge_case_tests.sql` ile izole `gaziden_test` üzerinde **9/9 PASS** + `ROLLBACK` olarak doğrulandı.
 
-### Düşük (2)
-1. **Kullanılmayan `Form1.cs` şablon dosyası:** Visual Studio başlangıç şablonundan kalan `Gaziden-VTYS-Proje/Form1.cs` ve `Form1.Designer.cs` hâlâ `.csproj` içinde derlenmektedir (`Program.cs` `LoginForm` başlattığı için çalışma zamanında erişilmez).
-2. **Tasarım dokümanlarındaki gelecek zaman ifadeleri:** `docs/database-design/03-er-diagram.md` (§2) ve `04-normalization.md` (§4) içindeki "Faz 5'te tamamlanacaktır" ifadeleri artık geçmiş/uygulanmış durumdadır; teslim öncesi güncel zamanla hizalanabilir.
+### Düşük (0 — Tümü Faz 7.3'te Kapatıldı)
+1. ~~**Kullanılmayan `Form1.cs` şablon dosyası:**~~ **Kapatıldı (Faz 7.3)** — `Form1.cs`, `Form1.Designer.cs` ve `.csproj` referansları kaldırıldı (Debug & Release `0` hata, `0` uyarı).
+2. ~~**Tasarım dokümanlarındaki gelecek zaman ifadeleri:**~~ **Kapatıldı (Faz 7.3)** — `03-er-diagram.md` ve `04-normalization.md` uygulanmış Faz 5 garantileriyle güncellendi.
 
 ### Bilgi / Teknik Kısıtlılık (1)
 1. **Görsel `BYTEA` ölçeklenebilirliği:** Mevcut demo/ders ölçeğinde (`14–20` ilan) sorunsuz çalışan `listing_images.image_data` toplu yüklemesi, üretim ölçeğinde sayfalama (`LIMIT/OFFSET`) ve nesne depolama (object storage) gerektirir (`docs/backend/03-standard-user-integration.md` içinde kayıtlıdır).

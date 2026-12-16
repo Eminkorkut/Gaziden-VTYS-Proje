@@ -47,7 +47,7 @@ Kısmi bağımlı nitelikler kendi tablolarına (`users`, `listings`) ayrıldı�
 4. **`moderation_history` Üzerindeki `action_type` Bağımlılığı:**
    - `action_type → (previous_status, new_status)` geçişli bağımlılığı tespit edilmiştir (`Restrict` daima `Unrestricted → Restricted`, `RemoveRestriction` daima `Restricted → Unrestricted`). Bu nedenle `previous_status` ve `new_status` sütunları kaldırılarak `moderation_history` 7 sütuna indirilmiştir.
 
-> **Kontrollü Tekrar Notu (`listings.moderation_status` ↔ `moderation_history`):** `listings.moderation_status` alanı, yüksek trafikli ilan listeleme ve görünürlük sorgularında her ilan için `moderation_history` tablosunda son satırı aramaktan kaçınmak amacıyla bilinçli ve kontrollü bir özet durum olarak tutulmaktadır. Bu iki yapı arasındaki tutarlılık Faz 5 kapsamında atomik moderasyon prosedür/trigger mekanizmalarıyla garanti altına alınacaktır.
+> **Kontrollü Tekrar Notu (`listings.moderation_status` ↔ `moderation_history`):** `listings.moderation_status` alanı, yüksek trafikli ilan listeleme ve görünürlük sorgularında her ilan için `moderation_history` tablosunda son satırı aramaktan kaçınmak amacıyla bilinçli ve kontrollü bir özet durum olarak tutulmaktadır. Bu iki yapı arasındaki tutarlılık `sp_restrict_listing` / `sp_remove_listing_restriction` prosedürleri ile `trg_moderation_sync_on_history` ve `trg_moderation_sync_on_listings` constraint trigger'ları tarafından garanti altına alınmıştır.
 
 ---
 

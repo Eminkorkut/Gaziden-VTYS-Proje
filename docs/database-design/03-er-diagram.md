@@ -129,13 +129,13 @@ erDiagram
     USERS ||--o{ MODERATION_HISTORY : "moderates (1:N)"
 ```
 
-## 2. Kavramsal Hedef Kardinalite vs Faz 4 Fiziksel Garanti Farkı
+## 2. Kavramsal Hedef Kardinalite ve Fiziksel Uygulama Garantileri
 
-| İlişki | Kavramsal Hedef Kardinalite | Faz 4 Fiziksel Şema Garantisi | Farkın Tamamlanacağı Aşama |
+| İlişki | Kavramsal Hedef Kardinalite | Fiziksel Şema Garantisi (`01_schema.sql` / `02_constraints.sql`) | Programlama Katmanı Garantisi (`05_procedures.sql` / `06_triggers.sql`) |
 |---|---|---|---|
-| `VEHICLES` → `LISTINGS` | `1 : 1` (her taşıt tam 1 ilana bağlı) | `1 : 0..1` (`FK + UNIQUE(vehicle_id)`) | Faz 5 atomik ilan oluşturma/silme prosedürleri |
-| `LISTINGS` → `LISTING_IMAGES` | `1 : 1..10` (her ilanda en az 1, en fazla 10 fotoğraf ve 1. sırada kapak) | `1 : 0..10` (`display_order BETWEEN 1 AND 10` + `UNIQUE(listing_id, display_order)`) | Faz 5 transaction / trigger mekanizmaları |
-| `USERS` → `MODERATION_HISTORY` | Yalnızca aktif `Admin` rolündeki kullanıcı moderasyon kaydı oluşturabilir | Geçerli `users.user_id` FK (`ON DELETE RESTRICT`) | Faz 5 moderasyon prosedürü |
+| `VEHICLES` → `LISTINGS` | `1 : 1` (her taşıt tam 1 ilana bağlı) | `1 : 0..1` (`FK + UNIQUE(vehicle_id)`) | `sp_create_listing` / `sp_delete_listing` ve `trg_vehicle_require_listing`, `trg_listing_delete_require_vehicle_cleanup` ile garanti altına alındı |
+| `LISTINGS` → `LISTING_IMAGES` | `1 : 1..10` (her ilanda en az 1, en fazla 10 fotoğraf ve 1. sırada kapak) | `1 : 0..10` (`display_order BETWEEN 1 AND 10` + `UNIQUE(listing_id, display_order)`) | `trg_listings_require_images` ve `trg_listing_images_integrity` constraint trigger'ları ile garanti altına alındı |
+| `USERS` → `MODERATION_HISTORY` | Yalnızca aktif `Admin` rolündeki kullanıcı moderasyon kaydı oluşturabilir | Geçerli `users.user_id` FK (`ON DELETE RESTRICT`) | `sp_restrict_listing` / `sp_remove_listing_restriction` (`fn_assert_active_admin`) ve `trg_moderation_history_sequence_guard` ile garanti altına alındı |
 
 ## 3. Bileşik Anahtarlar ve Benzersizlik Notları
 - `FAVORITES`: Bileşik birincil anahtar `(user_id, listing_id)`.
