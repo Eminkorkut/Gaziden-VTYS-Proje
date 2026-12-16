@@ -31,6 +31,7 @@ namespace Gaziden_VTYS_Proje
         private const string AdminDashboardSmokeTestArgument = "--admin-dashboard-smoke-test";
         private const string AdminUserSmokeTestArgument = "--admin-user-smoke-test";
         private const string AdminListingSmokeTestArgument = "--admin-listing-smoke-test";
+        private const string AdminCatalogSmokeTestArgument = "--admin-catalog-smoke-test";
         private const string GdiBenchmarkArgument = "--gdi-benchmark";
         private const string AllowWriteArgument = "--allow-write";
 
@@ -122,6 +123,13 @@ namespace Gaziden_VTYS_Proje
                 ConfigureCliUtf8Streams();
                 bool allowWrite = HasArgument(args, AllowWriteArgument);
                 return RunAdminListingSmokeTest(allowWrite);
+            }
+
+            if (HasArgument(args, AdminCatalogSmokeTestArgument))
+            {
+                ConfigureCliUtf8Streams();
+                bool allowWrite = HasArgument(args, AllowWriteArgument);
+                return RunAdminCatalogSmokeTest(allowWrite);
             }
 
             if (HasArgument(args, ProvisionSeedPasswordArgument))
@@ -3131,6 +3139,288 @@ namespace Gaziden_VTYS_Proje
                 {
                     container.Dispose();
                     Console.WriteLine("[ADMIN-LISTING] Resource Disposal        : Completed");
+                }
+
+                Console.Out.Flush();
+                Console.Error.Flush();
+            }
+        }
+
+        private static int RunAdminCatalogSmokeTest(bool allowWrite)
+        {
+            if (!allowWrite)
+            {
+                Console.Error.WriteLine("[ADMIN-CATALOG] FAIL: Güvenlik gereği --allow-write bayrağı olmadan yazma testi çalıştırılmaz.");
+                return 1;
+            }
+
+            AppServiceContainer container = null;
+            int adminUserId = 0;
+            int standardUserId = 0;
+            int tempBrandAId = 0;
+            int tempBrandBId = 0;
+            int tempModelId = 0;
+            int tempListingId = 0;
+
+            try
+            {
+                Console.WriteLine("[ADMIN-CATALOG] === Faz 6.5.5 Admin Vehicle Catalog Smoke Test ===");
+                container = AppServiceContainer.CreateFromEnvironment();
+                DbConnectionFactory factory = container.ConnectionFactory;
+                AdminCatalogRepository catalogAdminRepo = container.AdminCatalogRepository;
+                CatalogRepository catalogRepo = container.CatalogRepository;
+                ListingRepository listingRepo = container.ListingRepository;
+
+                using (NpgsqlConnection conn = factory.OpenConnectionAsync().GetAwaiter().GetResult())
+                {
+                    using (NpgsqlCommand cmd = factory.CreateCommand(conn, "SELECT user_id FROM public.users WHERE role = 'Admin' AND status = 'Active' ORDER BY user_id ASC LIMIT 1;"))
+                    {
+                        object v = cmd.ExecuteScalarAsync().GetAwaiter().GetResult();
+                        if (v == null || v == DBNull.Value) throw new InvalidOperationException("Aktif Admin hesabı bulunamadı.");
+                        adminUserId = Convert.ToInt32(v);
+                    }
+
+                    using (NpgsqlCommand cmd = factory.CreateCommand(conn, "SELECT user_id FROM public.users WHERE role = 'User' AND status = 'Active' ORDER BY user_id ASC LIMIT 1;"))
+                    {
+                        object v = cmd.ExecuteScalarAsync().GetAwaiter().GetResult();
+                        if (v == null || v == DBNull.Value) throw new InvalidOperationException("Aktif standart User hesabı bulunamadı.");
+                        standardUserId = Convert.ToInt32(v);
+                    }
+                }
+
+                // 1. Snapshot & vw_brand_statistics
+                AdminCatalogSnapshotReadResult initialSnap = catalogAdminRepo.GetCatalogSnapshotAsync(adminUserId, null, null).GetAwaiter().GetResult();
+                if (!initialSnap.IsSuccess || initialSnap.Summary.TotalBrands == 0 || initialSnap.Brands.Count == 0)
+                {
+                    throw new InvalidOperationException("vw_brand_statistics katalog özeti okunamadı.");
+                }
+                Console.WriteLine("[ADMIN-CATALOG] Snapshot & vw_brand_stats: PASS (Brands=" + initialSnap.Summary.TotalBrands + ", Models=" + initialSnap.Summary.TotalModels + ")");
+
+                // 2. Marka oluşturma, mükerrer marka 23505, yeniden adlandırma
+                string tag = "F655_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                VehicleBrandModel brandA = catalogAdminRepo.CreateBrandAsync(adminUserId, "SmokeMarkaA_" + tag, true).GetAwaiter().GetResult();
+                tempBrandAId = brandA.Id;
+                VehicleBrandModel brandB = catalogAdminRepo.CreateBrandAsync(adminUserId, "SmokeMarkaB_" + tag, true).GetAwaiter().GetResult();
+                tempBrandBId = brandB.Id;
+
+                bool dupBrandCaught = false;
+                try
+                {
+                    catalogAdminRepo.CreateBrandAsync(adminUserId, "smokemarkaa_" + tag.ToLowerInvariant(), true).GetAwaiter().GetResult();
+                }
+                catch (PostgresException pgEx) when (pgEx.SqlState == "23505")
+                {
+                    dupBrandCaught = true;
+                }
+                if (!dupBrandCaught) throw new InvalidOperationException("Mükerrer marka adı 23505 ile engellenmedi.");
+
+                VehicleBrandModel renamedA = catalogAdminRepo.UpdateBrandNameAsync(adminUserId, tempBrandAId, "SmokeMarkaA_Upd_" + tag).GetAwaiter().GetResult();
+                if (renamedA == null || renamedA.Name != "SmokeMarkaA_Upd_" + tag) throw new InvalidOperationException("Marka adı güncellenemedi.");
+                Console.WriteLine("[ADMIN-CATALOG] Brand CRUD & 23505 Guard : PASS (brandA=" + tempBrandAId + ", brandB=" + tempBrandBId + ")");
+
+                // 3. Model oluşturma, mükerrer model 23505, kullanılmamış modelin marka taşıma izni
+                VehicleModelEntry model = catalogAdminRepo.CreateModelAsync(adminUserId, tempBrandAId, "SmokeModel_" + tag, true).GetAwaiter().GetResult();
+                tempModelId = model.Id;
+
+                bool dupModelCaught = false;
+                try
+                {
+                    catalogAdminRepo.CreateModelAsync(adminUserId, tempBrandAId, "smokemodel_" + tag.ToLowerInvariant(), true).GetAwaiter().GetResult();
+                }
+                catch (PostgresException pgEx) when (pgEx.SqlState == "23505")
+                {
+                    dupModelCaught = true;
+                }
+                if (!dupModelCaught) throw new InvalidOperationException("Aynı marka altında mükerrer model 23505 ile engellenmedi.");
+
+                VehicleModelEntry movedToB = catalogAdminRepo.UpdateModelAsync(adminUserId, tempModelId, tempBrandBId, "SmokeModel_Upd_" + tag).GetAwaiter().GetResult();
+                if (movedToB == null || movedToB.BrandId != tempBrandBId) throw new InvalidOperationException("Kullanılmamış modelin markası değiştirilemedi.");
+                VehicleModelEntry movedBackToA = catalogAdminRepo.UpdateModelAsync(adminUserId, tempModelId, tempBrandAId, "SmokeModel_Upd_" + tag).GetAwaiter().GetResult();
+                if (movedBackToA == null || movedBackToA.BrandId != tempBrandAId) throw new InvalidOperationException("Model geri taşınamadı.");
+                Console.WriteLine("[ADMIN-CATALOG] Model CRUD & 23505 Guard : PASS (model_id=" + tempModelId + ")");
+
+                // 4. Marka FK RESTRICT (bağlı modeli varken silinemez)
+                bool brandFkCaught = false;
+                try
+                {
+                    catalogAdminRepo.DeleteBrandAsync(adminUserId, tempBrandAId).GetAwaiter().GetResult();
+                }
+                catch (PostgresException pgEx) when (pgEx.SqlState == "23503" || pgEx.SqlState == "23001")
+                {
+                    brandFkCaught = true;
+                }
+                if (!brandFkCaught) throw new InvalidOperationException("Bağlı modeli olan marka FK RESTRICT ile engellenmedi.");
+                Console.WriteLine("[ADMIN-CATALOG] Brand FK RESTRICT Guard  : PASS");
+
+                // 5. Geçici ilan oluştur + kullanılan modelde marka değişim koruması (P0001) + Model FK RESTRICT
+                List<VehicleCategoryModel> activeCategories = catalogRepo.GetActiveCategoriesAsync().GetAwaiter().GetResult();
+                List<CityModel> cities = catalogRepo.GetCitiesAsync().GetAwaiter().GetResult();
+                List<DistrictModel> districts = catalogRepo.GetDistrictsByCityIdAsync(cities[0].CityId).GetAwaiter().GetResult();
+
+                byte[] validPng;
+                using (Bitmap tmpBmp = new Bitmap(8, 8))
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    tmpBmp.Save(ms, ImageFormat.Png);
+                    validPng = ms.ToArray();
+                }
+
+                CreateListingDbResult createdListing = listingRepo.CreateListingAsync(standardUserId, new CreateListingDbCommand
+                {
+                    ModelId = tempModelId,
+                    CategoryId = activeCategories[0].CategoryId,
+                    DistrictId = districts[0].DistrictId,
+                    TrimLevel = "CatalogSmoke",
+                    ModelYear = 2022,
+                    Mileage = 15000,
+                    FuelType = "Benzin",
+                    Transmission = "Otomatik",
+                    BodyType = "Sedan",
+                    Color = "Beyaz",
+                    VehicleCondition = "İkinci El",
+                    EngineDisplacementCc = 1598,
+                    EnginePowerHp = 132,
+                    DriveType = "Önden Çekiş",
+                    HasHeavyDamageRecord = false,
+                    Title = "Faz 6.5.5 Katalog Smoke Ilan " + tag,
+                    Description = "Faz 6.5.5 geçici katalog testi ilanıdır. Test sonunda otomatik temizlenecektir.",
+                    Price = 750000m,
+                    IsExchangeAvailable = false,
+                    HasWarranty = false,
+                    ImageData = new[] { validPng },
+                    ImageFileNames = new[] { "cat_cover.png" },
+                    ImageMimeTypes = new[] { "image/png" },
+                    ImageDisplayOrders = new short[] { 1 }
+                }).GetAwaiter().GetResult();
+                tempListingId = createdListing.ListingId;
+
+                bool brandChangeBlocked = false;
+                try
+                {
+                    catalogAdminRepo.UpdateModelAsync(adminUserId, tempModelId, tempBrandBId, "SmokeModel_Upd_" + tag).GetAwaiter().GetResult();
+                }
+                catch (PostgresException pgEx) when (pgEx.SqlState == "P0001")
+                {
+                    brandChangeBlocked = true;
+                }
+                if (!brandChangeBlocked) throw new InvalidOperationException("Kullanılan modelin marka değişikliği trg_vehicle_model_brand_change_guard (P0001) ile engellenmedi.");
+
+                bool modelFkCaught = false;
+                try
+                {
+                    catalogAdminRepo.DeleteModelAsync(adminUserId, tempModelId).GetAwaiter().GetResult();
+                }
+                catch (PostgresException pgEx) when (pgEx.SqlState == "23503" || pgEx.SqlState == "23001")
+                {
+                    modelFkCaught = true;
+                }
+                if (!modelFkCaught) throw new InvalidOperationException("İlanda kullanılan model FK RESTRICT ile engellenmedi.");
+                Console.WriteLine("[ADMIN-CATALOG] Used Model Brand&FK Guard: PASS (listing_id=" + tempListingId + ", P0001 + FK RESTRICT)");
+
+                // 6. Pasif marka ve pasif modelin mevcut ilana ve yeni ilan seçimine etkisi
+                catalogAdminRepo.SetBrandActiveAsync(adminUserId, tempBrandAId, false).GetAwaiter().GetResult();
+                ListingDetailModel visibleWhileBrandPassive = listingRepo.GetVisibleListingDetailByIdAsync(tempListingId).GetAwaiter().GetResult();
+                List<VehicleModelEntry> activeModelsWhileBrandPassive = catalogRepo.GetActiveModelsByBrandIdAsync(tempBrandAId).GetAwaiter().GetResult();
+                AdminCatalogSnapshotReadResult passiveSnap = catalogAdminRepo.GetCatalogSnapshotAsync(
+                    adminUserId,
+                    new AdminBrandFilterCriteria { SearchText = "SmokeMarkaA_Upd_" + tag },
+                    null).GetAwaiter().GetResult();
+                if (visibleWhileBrandPassive == null ||
+                    activeModelsWhileBrandPassive.Count != 0 ||
+                    passiveSnap.Brands.Count != 1 ||
+                    passiveSnap.Brands[0].UsableModelCount != 0 ||
+                    passiveSnap.Brands[0].VisibleListingCount != 1)
+                {
+                    throw new InvalidOperationException("Pasif marka kural doğrulaması başarısız oldu.");
+                }
+
+                catalogAdminRepo.SetBrandActiveAsync(adminUserId, tempBrandAId, true).GetAwaiter().GetResult();
+                catalogAdminRepo.SetModelActiveAsync(adminUserId, tempModelId, false).GetAwaiter().GetResult();
+                ListingDetailModel visibleWhileModelPassive = listingRepo.GetVisibleListingDetailByIdAsync(tempListingId).GetAwaiter().GetResult();
+                List<VehicleModelEntry> activeModelsWhileModelPassive = catalogRepo.GetActiveModelsByBrandIdAsync(tempBrandAId).GetAwaiter().GetResult();
+                if (visibleWhileModelPassive == null || activeModelsWhileModelPassive.Count != 0)
+                {
+                    throw new InvalidOperationException("Pasif model kural doğrulaması başarısız oldu.");
+                }
+                catalogAdminRepo.SetModelActiveAsync(adminUserId, tempModelId, true).GetAwaiter().GetResult();
+                Console.WriteLine("[ADMIN-CATALOG] Passive Catalog Rules    : PASS (Existing listing visible, new selection blocked)");
+
+                // 7. Non-Admin 42501 + Unauthenticated service guard
+                bool nonAdminRejected = false;
+                try
+                {
+                    catalogAdminRepo.CreateBrandAsync(standardUserId, "ShouldFail_" + tag, true).GetAwaiter().GetResult();
+                }
+                catch (PostgresException pgEx) when (pgEx.SqlState == "42501")
+                {
+                    nonAdminRejected = true;
+                }
+                if (!nonAdminRejected) throw new InvalidOperationException("Standart kullanıcı ile marka ekleme 42501 ile reddedilmedi.");
+
+                AdminCatalogSnapshotReadResult unauthSvc = container.AdminCatalogService.GetCatalogSnapshotAsync().GetAwaiter().GetResult();
+                if (unauthSvc.IsSuccess || !unauthSvc.SessionInvalidated)
+                {
+                    throw new InvalidOperationException("Oturumsuz AdminCatalogService erişimi reddedilmedi.");
+                }
+                Console.WriteLine("[ADMIN-CATALOG] Auth & Service Guard     : PASS (SQLSTATE 42501 + Unauth rejected)");
+
+                // 8. Temizlik doğrulaması (listing -> model -> brandA -> brandB)
+                container.AdminListingRepository.DeleteListingAsAdminAsync(adminUserId, tempListingId).GetAwaiter().GetResult();
+                tempListingId = 0;
+
+                if (!catalogAdminRepo.DeleteModelAsync(adminUserId, tempModelId).GetAwaiter().GetResult())
+                {
+                    throw new InvalidOperationException("Geçici model silinemedi.");
+                }
+                tempModelId = 0;
+
+                if (!catalogAdminRepo.DeleteBrandAsync(adminUserId, tempBrandAId).GetAwaiter().GetResult() ||
+                    !catalogAdminRepo.DeleteBrandAsync(adminUserId, tempBrandBId).GetAwaiter().GetResult())
+                {
+                    throw new InvalidOperationException("Geçici markalar silinemedi.");
+                }
+                tempBrandAId = 0;
+                tempBrandBId = 0;
+
+                Console.WriteLine("[ADMIN-CATALOG] Cleanup & Delete         : PASS");
+                Console.WriteLine("[ADMIN-CATALOG] ADMIN CATALOG SMOKE TEST : PASS (8/8)");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("[ADMIN-CATALOG] ADMIN CATALOG SMOKE TEST : FAIL -> " + ex.Message);
+                return 1;
+            }
+            finally
+            {
+                if (container != null && adminUserId > 0)
+                {
+                    if (tempListingId > 0)
+                    {
+                        try { container.AdminListingRepository.DeleteListingAsAdminAsync(adminUserId, tempListingId).GetAwaiter().GetResult(); }
+                        catch { Console.Error.WriteLine("[ADMIN-CATALOG] Failsafe WARN: listing_id=" + tempListingId); }
+                    }
+                    if (tempModelId > 0)
+                    {
+                        try { container.AdminCatalogRepository.DeleteModelAsync(adminUserId, tempModelId).GetAwaiter().GetResult(); }
+                        catch { Console.Error.WriteLine("[ADMIN-CATALOG] Failsafe WARN: model_id=" + tempModelId); }
+                    }
+                    if (tempBrandAId > 0)
+                    {
+                        try { container.AdminCatalogRepository.DeleteBrandAsync(adminUserId, tempBrandAId).GetAwaiter().GetResult(); }
+                        catch { Console.Error.WriteLine("[ADMIN-CATALOG] Failsafe WARN: brand_id=" + tempBrandAId); }
+                    }
+                    if (tempBrandBId > 0)
+                    {
+                        try { container.AdminCatalogRepository.DeleteBrandAsync(adminUserId, tempBrandBId).GetAwaiter().GetResult(); }
+                        catch { Console.Error.WriteLine("[ADMIN-CATALOG] Failsafe WARN: brand_id=" + tempBrandBId); }
+                    }
+                }
+
+                if (container != null)
+                {
+                    container.Dispose();
+                    Console.WriteLine("[ADMIN-CATALOG] Resource Disposal        : Completed");
                 }
 
                 Console.Out.Flush();

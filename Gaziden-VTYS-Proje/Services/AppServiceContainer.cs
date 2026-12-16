@@ -28,12 +28,14 @@ namespace Gaziden_VTYS_Proje.Services
         public AdminDashboardRepository AdminDashboardRepository { get; private set; }
         public AdminUserRepository AdminUserRepository { get; private set; }
         public AdminListingRepository AdminListingRepository { get; private set; }
+        public AdminCatalogRepository AdminCatalogRepository { get; private set; }
         public ListingService ListingService { get; private set; }
         public FavoriteService FavoriteService { get; private set; }
         public ProfileService ProfileService { get; private set; }
         public AdminDashboardService AdminDashboardService { get; private set; }
         public AdminUserService AdminUserService { get; private set; }
         public AdminListingService AdminListingService { get; private set; }
+        public AdminCatalogService AdminCatalogService { get; private set; }
 
         public AppServiceContainer(DatabaseConfig databaseConfig)
         {
@@ -56,12 +58,14 @@ namespace Gaziden_VTYS_Proje.Services
             AdminDashboardRepository = new AdminDashboardRepository(ConnectionFactory);
             AdminUserRepository = new AdminUserRepository(ConnectionFactory);
             AdminListingRepository = new AdminListingRepository(ConnectionFactory);
+            AdminCatalogRepository = new AdminCatalogRepository(ConnectionFactory);
             ListingService = new ListingService(ListingRepository, FavoriteRepository, SessionManager, AuthService);
             FavoriteService = new FavoriteService(FavoriteRepository, SessionManager, AuthService);
             ProfileService = new ProfileService(ProfileRepository, SessionManager, AuthService);
             AdminDashboardService = new AdminDashboardService(AdminDashboardRepository, SessionManager, AuthService);
             AdminUserService = new AdminUserService(AdminUserRepository, PasswordHasher, SessionManager, AuthService);
             AdminListingService = new AdminListingService(AdminListingRepository, SessionManager, AuthService);
+            AdminCatalogService = new AdminCatalogService(AdminCatalogRepository, SessionManager, AuthService);
         }
 
         /// <summary>

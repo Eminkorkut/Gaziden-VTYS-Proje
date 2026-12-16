@@ -261,6 +261,11 @@ namespace Gaziden_VTYS_Proje
             {
                 _listingManagementControl.CancelPendingOperations();
             }
+
+            if (_vehicleManagementControl != null && !_vehicleManagementControl.IsDisposed)
+            {
+                _vehicleManagementControl.CancelPendingOperations();
+            }
         }
 
         private void AdminForm_FormClosing(object sender, FormClosingEventArgs e)
@@ -455,25 +460,49 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToVehicleManagement()
         {
-            if (_isPostgresMode)
-            {
-                ShowPlannedModuleMessage("Taşıt Kataloğu Yönetimi ekranının gerçek PostgreSQL entegrasyonu Faz 6.5.5 kapsamında etkinleştirilecektir. Gerçek yönetici oturumu ile bellek içi önizleme verileri karıştırılmamaktadır.");
-                return;
-            }
-
+            bool createdNow = false;
             if (_vehicleManagementControl == null || _vehicleManagementControl.IsDisposed)
             {
                 _vehicleManagementControl = new VehicleManagementControl();
                 _vehicleManagementControl.Dock = DockStyle.Fill;
-                _vehicleManagementControl.SetContext(_appContext, _sessionContext);
+                if (_isPostgresMode)
+                {
+                    _vehicleManagementControl.SetPostgresServices(
+                        _serviceContainer.AdminCatalogService,
+                        _serviceContainer.SessionManager);
+                    _vehicleManagementControl.SessionInvalidated += VehicleManagement_SessionInvalidated;
+                }
+                else
+                {
+                    _vehicleManagementControl.SetContext(_appContext, _sessionContext);
+                }
+                createdNow = true;
             }
-            else
+            else if (!_isPostgresMode)
             {
                 _vehicleManagementControl.RefreshData();
             }
 
             ShowContentControl(_vehicleManagementControl);
             SetActiveNavigationButton(btnVehicleManagement);
+
+            if (_isPostgresMode && !createdNow)
+            {
+                TriggerVehicleManagementRefreshAsync();
+            }
+        }
+
+        private async void TriggerVehicleManagementRefreshAsync()
+        {
+            if (_vehicleManagementControl != null && !_vehicleManagementControl.IsDisposed)
+            {
+                await _vehicleManagementControl.RefreshPostgresAsync();
+            }
+        }
+
+        private void VehicleManagement_SessionInvalidated(object sender, EventArgs e)
+        {
+            HandleSessionInvalidated();
         }
 
         public void NavigateToReports()

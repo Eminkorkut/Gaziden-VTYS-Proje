@@ -154,3 +154,34 @@ powershell -ExecutionPolicy Bypass -File database\setup\test_admin_listing_smoke
 #### 4. Sonraki Faza Bırakılan Kapsam
 
 - Eşzamanlı moderasyon ve kapsamlı admin regresyon kontrolleri **Faz 6.5.7** kapsamına bırakılmıştır.
+
+---
+
+## Faz 6.5.5 — PostgreSQL Admin Taşıt Kataloğu Yönetimi
+
+### Eklenen / Güncellenen Bileşenler
+
+- `Models/AdminCatalogModels.cs` — Marka/model filtre ve sıralama kriterleri, özet istatistik modeli (`AdminCatalogSummary`), `vw_brand_statistics` satır modeli (`AdminBrandStatisticsItem`), model listeleme modeli (`AdminModelListItem`) ve sonuç modelleri.
+- `Data/Postgres/AdminCatalogRepository.cs` — `DbConnectionFactory` havuzu üzerinden `vw_brand_statistics`, `brands`, `vehicle_models`, `vehicles` ve `listings` sorguları; her işlemde aynı transaction içinde `fn_assert_active_admin` doğrulaması; marka/model CRUD ve aktif/pasif durum yönetimi; yeni model eklerken/taşırken aktif marka `FOR SHARE` kilidi.
+- `Services/AdminCatalogService.cs` — `RequireAdminSession`, canlı `ValidateCurrentSessionAsync`, `SessionId` koruması, ad doğrulama (`2–100` karakter) ve `PostgresErrorTranslator` ile `23505` (UNIQUE), `23503/23001` (FK RESTRICT), `P0001` (`trg_vehicle_model_brand_change_guard`) ve `42501` yetki hata yönetimi.
+- `Services/AppServiceContainer.cs` ve `Gaziden-VTYS-Proje.csproj` — `AdminCatalogRepository` ve `AdminCatalogService` kaydı.
+- `UI/Controls/Admin/VehicleManagementControl.cs` — PostgreSQL modunda canlı özet kartları, marka (`vw_brand_statistics`) ve model sekmeleri, filtreleme/sıralama, aktif/pasif durum değiştirme ve FK RESTRICT korumalı silme aksiyonları.
+- `BrandEditorForm.cs` ve `VehicleModelEditorForm.cs` — Mevcut Mock overload'ları korunarak PostgreSQL overload'ları eklendi; `VehicleModelEditorForm` üzerinde `vehicles` tablosunda kullanılan modeller için marka seçimi (`cmbBrand`) kilitlenir ve sunucu tarafı `trg_vehicle_model_brand_change_guard` trigger'ı korunur.
+- `AdminForm.cs` — `NavigateToVehicleManagement()` PostgreSQL modunda etkinleştirildi; `SessionInvalidated` ve `CancelPendingOperations()` bağlandı.
+
+### Doğrulama Komutu (Canlı PostgreSQL — Kullanıcı Tarafından Çalıştırılır)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File database\setup\test_admin_catalog_smoke.ps1 -Configuration Release -AllowWrite
+```
+
+- Test kapsamı (8 grup, geçici marka/model/ilan fixture'ları üzerinde, `finally` failsafe temizlikli):
+  1. Katalog snapshot ve `vw_brand_statistics` doğrulaması.
+  2. Marka oluşturma, büyük/küçük harf duyarsız mükerrer marka (`23505`) ve yeniden adlandırma.
+  3. Model oluşturma, mükerrer model (`23505`) ve kullanılmamış modelin marka taşıma izni.
+  4. Bağlı modeli olan markada FK RESTRICT (`fk_vehicle_models_brand`) koruması.
+  5. İlanda kullanılan modelde marka değiştirme koruması (`trg_vehicle_model_brand_change_guard` / `P0001`) ve FK RESTRICT (`fk_vehicles_model`).
+  6. Pasif marka ve pasif modelin mevcut ilan görünürlüğünü koruması ve yeni ilan seçiminden düşmesi.
+  7. Standart kullanıcı ile `SQLSTATE 42501` reddi ve oturumsuz servis reddi.
+  8. Geçici ilan, model ve markaların temizlenmesi.
+- Canlı PostgreSQL ve manuel WinForms testleri kullanıcı doğrulamasını beklemektedir.

@@ -4,9 +4,13 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
+using Gaziden_VTYS_Proje.Security;
+using Gaziden_VTYS_Proje.Services;
 using Gaziden_VTYS_Proje.UI.Theme;
 
 namespace Gaziden_VTYS_Proje.UI.Controls.Admin
@@ -25,11 +29,21 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         private PreviewAppContext _appContext;
         private SessionContext _sessionContext;
+        private AdminCatalogService _adminCatalogService;
+        private SessionManager _sessionManager;
+        private bool _isPostgresMode;
+        private List<VehicleBrandModel> _pgAllBrands = new List<VehicleBrandModel>();
+        private List<AdminBrandStatisticsItem> _pgBrands = new List<AdminBrandStatisticsItem>();
+        private List<AdminModelListItem> _pgModels = new List<AdminModelListItem>();
+        private CancellationTokenSource _loadCts;
+        private bool _isMutating;
         private bool _isModelsTab;
         private int _contextBrandId;
         private int _contextModelId;
         private bool _isInitializing;
         private bool _isModalOpen;
+
+        public event EventHandler SessionInvalidated;
 
         public VehicleManagementControl()
         {
@@ -42,6 +56,12 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
             PopulateStaticOptions();
             UpdateTabState();
+            Disposed += VehicleManagementControl_Disposed;
+        }
+
+        private void VehicleManagementControl_Disposed(object sender, EventArgs e)
+        {
+            CancelPendingOperations();
         }
 
         private void ApplyTheme()
@@ -126,10 +146,21 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             BrandVisualHelper.ApplyPlaceholder(txtModelSearch, "Model adı veya model no ara...");
         }
 
-        protected override void OnLoad(EventArgs e)
+        protected override async void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
-            if (!IsInDesignMode() && _appContext != null)
+            if (IsInDesignMode())
+            {
+                return;
+            }
+
+            if (_isPostgresMode)
+            {
+                await RefreshPostgresAsync();
+                return;
+            }
+
+            if (_appContext != null)
             {
                 RefreshData();
             }
@@ -138,6 +169,362 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
         private bool IsInDesignMode()
         {
             return LicenseManager.UsageMode == LicenseUsageMode.Designtime || DesignMode;
+        }
+
+        public void SetPostgresServices(AdminCatalogService adminCatalogService, SessionManager sessionManager)
+        {
+            if (adminCatalogService == null) throw new ArgumentNullException("adminCatalogService");
+            if (sessionManager == null) throw new ArgumentNullException("sessionManager");
+
+            _adminCatalogService = adminCatalogService;
+            _sessionManager = sessionManager;
+            _isPostgresMode = true;
+            _appContext = null;
+            _sessionContext = sessionManager.CurrentSession;
+
+            _isInitializing = true;
+            try
+            {
+                cmbBrandFilter.Items.Clear();
+                cmbBrandFilter.Items.Add(new BrandFilterItem { BrandId = null, Text = "Marka: Tümü" });
+                cmbBrandFilter.SelectedIndex = 0;
+            }
+            finally
+            {
+                _isInitializing = false;
+            }
+        }
+
+        public void CancelPendingOperations()
+        {
+            if (_loadCts != null)
+            {
+                try { _loadCts.Cancel(); } catch (ObjectDisposedException) { }
+                _loadCts.Dispose();
+                _loadCts = null;
+            }
+        }
+
+        public async Task RefreshPostgresAsync(int? forceBrandFilterId = null)
+        {
+            if (!_isPostgresMode || _adminCatalogService == null || IsDisposed)
+            {
+                return;
+            }
+
+            if (_loadCts != null)
+            {
+                try { _loadCts.Cancel(); } catch (ObjectDisposedException) { }
+                _loadCts.Dispose();
+            }
+
+            CancellationTokenSource cts = new CancellationTokenSource();
+            _loadCts = cts;
+
+            btnRefresh.Enabled = false;
+            UseWaitCursor = true;
+
+            try
+            {
+                AdminBrandFilterCriteria brandFilter = BuildPostgresBrandFilter();
+                AdminModelFilterCriteria modelFilter = BuildPostgresModelFilter(forceBrandFilterId);
+
+                AdminCatalogSnapshotReadResult result = await _adminCatalogService.GetCatalogSnapshotAsync(brandFilter, modelFilter, cts.Token);
+                if (IsDisposed || cts.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                if (result == null || result.SessionInvalidated)
+                {
+                    RaiseSessionInvalidated(result != null ? result.ErrorMessage : null);
+                    return;
+                }
+
+                if (!result.IsSuccess)
+                {
+                    MessageBox.Show(FindForm(), result.ErrorMessage ?? "Katalog verileri yüklenemedi.", "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                RenderPostgresSnapshot(result, forceBrandFilterId);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    btnRefresh.Enabled = true;
+                    UseWaitCursor = false;
+                }
+            }
+        }
+
+        private AdminBrandFilterCriteria BuildPostgresBrandFilter()
+        {
+            bool? isActive = null;
+            if (cmbBrandStatus.SelectedIndex == 1) isActive = true;
+            else if (cmbBrandStatus.SelectedIndex == 2) isActive = false;
+
+            AdminBrandSortOption sort = AdminBrandSortOption.NameAsc;
+            switch (cmbBrandSort.SelectedItem as string)
+            {
+                case "Marka Adı Z–A": sort = AdminBrandSortOption.NameDesc; break;
+                case "En Yeni Eklenenler": sort = AdminBrandSortOption.Newest; break;
+                case "En Eski Eklenenler": sort = AdminBrandSortOption.Oldest; break;
+                case "Model Sayısı Artan": sort = AdminBrandSortOption.ModelCountAsc; break;
+                case "Model Sayısı Azalan": sort = AdminBrandSortOption.ModelCountDesc; break;
+            }
+
+            return new AdminBrandFilterCriteria
+            {
+                SearchText = (txtBrandSearch.Text ?? string.Empty).Trim(),
+                IsActiveFilter = isActive,
+                SortOption = sort
+            };
+        }
+
+        private AdminModelFilterCriteria BuildPostgresModelFilter(int? forceBrandFilterId)
+        {
+            BrandFilterItem selBrand = cmbBrandFilter.SelectedItem as BrandFilterItem;
+            int? brandId = forceBrandFilterId.HasValue
+                ? forceBrandFilterId
+                : (selBrand != null ? selBrand.BrandId : null);
+
+            bool? isActive = null;
+            if (cmbModelStatus.SelectedIndex == 1) isActive = true;
+            else if (cmbModelStatus.SelectedIndex == 2) isActive = false;
+
+            bool? isAvailable = null;
+            if (cmbAvailability.SelectedIndex == 1) isAvailable = true;
+            else if (cmbAvailability.SelectedIndex == 2) isAvailable = false;
+
+            AdminModelSortOption sort = AdminModelSortOption.NameAsc;
+            switch (cmbModelSort.SelectedItem as string)
+            {
+                case "Model Adı Z–A": sort = AdminModelSortOption.NameDesc; break;
+                case "Marka Adı A–Z": sort = AdminModelSortOption.BrandNameAsc; break;
+                case "En Yeni Eklenenler": sort = AdminModelSortOption.Newest; break;
+                case "En Eski Eklenenler": sort = AdminModelSortOption.Oldest; break;
+                case "İlan Sayısı Artan": sort = AdminModelSortOption.ListingCountAsc; break;
+                case "İlan Sayısı Azalan": sort = AdminModelSortOption.ListingCountDesc; break;
+            }
+
+            return new AdminModelFilterCriteria
+            {
+                SearchText = (txtModelSearch.Text ?? string.Empty).Trim(),
+                BrandId = brandId,
+                IsActiveFilter = isActive,
+                IsAvailableFilter = isAvailable,
+                SortOption = sort
+            };
+        }
+
+        private void RenderPostgresSnapshot(AdminCatalogSnapshotReadResult result, int? forceBrandFilterId)
+        {
+            AdminCatalogSummary s = result.Summary ?? new AdminCatalogSummary();
+            _pgAllBrands = result.AllBrands ?? new List<VehicleBrandModel>();
+            _pgBrands = result.Brands ?? new List<AdminBrandStatisticsItem>();
+            _pgModels = result.Models ?? new List<AdminModelListItem>();
+
+            lblTotalBrands.Text = s.TotalBrands.ToString("N0", TrCulture);
+            lblActiveBrands.Text = s.ActiveBrands.ToString("N0", TrCulture);
+            lblTotalModels.Text = s.TotalModels.ToString("N0", TrCulture);
+            lblAvailableModels.Text = s.AvailableModels.ToString("N0", TrCulture);
+
+            btnBrands.Text = string.Format(TrCulture, "Markalar ({0})", s.TotalBrands);
+            btnModels.Text = string.Format(TrCulture, "Modeller ({0})", s.TotalModels);
+
+            BrandFilterItem prevBrandSel = cmbBrandFilter.SelectedItem as BrandFilterItem;
+            int? targetBrandId = forceBrandFilterId.HasValue
+                ? forceBrandFilterId
+                : (prevBrandSel != null ? prevBrandSel.BrandId : null);
+            RebuildPostgresBrandFilterDropdown(targetBrandId);
+
+            if (_isModelsTab)
+            {
+                RenderPostgresModels(s.TotalModels);
+            }
+            else
+            {
+                RenderPostgresBrands(s.TotalBrands);
+            }
+        }
+
+        private void RebuildPostgresBrandFilterDropdown(int? selectedBrandId)
+        {
+            _isInitializing = true;
+            try
+            {
+                cmbBrandFilter.Items.Clear();
+                cmbBrandFilter.Items.Add(new BrandFilterItem { BrandId = null, Text = "Marka: Tümü" });
+
+                for (int i = 0; i < _pgAllBrands.Count; i++)
+                {
+                    VehicleBrandModel b = _pgAllBrands[i];
+                    string suffix = b.IsActive ? string.Empty : " (Pasif)";
+                    cmbBrandFilter.Items.Add(new BrandFilterItem { BrandId = b.Id, Text = b.Name + suffix });
+                }
+
+                int matchIndex = 0;
+                if (selectedBrandId.HasValue)
+                {
+                    for (int i = 0; i < cmbBrandFilter.Items.Count; i++)
+                    {
+                        BrandFilterItem item = (BrandFilterItem)cmbBrandFilter.Items[i];
+                        if (item.BrandId.HasValue && item.BrandId.Value == selectedBrandId.Value)
+                        {
+                            matchIndex = i;
+                            break;
+                        }
+                    }
+                }
+                cmbBrandFilter.SelectedIndex = matchIndex;
+            }
+            finally
+            {
+                _isInitializing = false;
+            }
+        }
+
+        private void RenderPostgresBrands(long totalBrandCount)
+        {
+            lblResultCount.Text = string.Format(TrCulture, "{0} marka bulundu", _pgBrands.Count);
+            dgvModels.Visible = false;
+
+            if (_pgBrands.Count == 0)
+            {
+                dgvBrands.Rows.Clear();
+                dgvBrands.Visible = false;
+                pnlEmptyState.Visible = true;
+                lblEmptyTitle.Text = totalBrandCount == 0
+                    ? "Henüz marka kaydı bulunmuyor."
+                    : "Arama kriterlerinize uygun kayıt bulunamadı.";
+                btnEmptyAction.Text = totalBrandCount == 0 ? "+ Yeni Marka" : "Filtreleri Temizle";
+                btnEmptyAction.Tag = totalBrandCount == 0 ? "create_brand" : "clear_brands";
+                btnEmptyAction.Left = Math.Max(16, (pnlEmptyState.Width - btnEmptyAction.Width) / 2);
+                return;
+            }
+
+            pnlEmptyState.Visible = false;
+            dgvBrands.Visible = true;
+            dgvBrands.Rows.Clear();
+
+            for (int i = 0; i < _pgBrands.Count; i++)
+            {
+                AdminBrandStatisticsItem b = _pgBrands[i];
+                int idx = dgvBrands.Rows.Add(
+                    "#" + b.BrandId.ToString(TrCulture),
+                    b.Name,
+                    b.ModelCount.ToString("N0", TrCulture),
+                    b.UsableModelCount.ToString("N0", TrCulture),
+                    b.ListingCount.ToString("N0", TrCulture),
+                    b.IsActive ? "Aktif" : "Pasif",
+                    b.CreatedAt.ToLocalTime().ToString("dd.MM.yyyy", TrCulture));
+
+                dgvBrands.Rows[idx].Tag = b.BrandId;
+            }
+
+            dgvBrands.ClearSelection();
+        }
+
+        private void RenderPostgresModels(long totalModelCount)
+        {
+            lblResultCount.Text = string.Format(TrCulture, "{0} model bulundu", _pgModels.Count);
+            dgvBrands.Visible = false;
+
+            BrandFilterItem selectedBrand = cmbBrandFilter.SelectedItem as BrandFilterItem;
+            string search = (txtModelSearch.Text ?? string.Empty).Trim();
+
+            if (_pgModels.Count == 0)
+            {
+                dgvModels.Rows.Clear();
+                dgvModels.Visible = false;
+                pnlEmptyState.Visible = true;
+
+                if (totalModelCount == 0)
+                {
+                    lblEmptyTitle.Text = "Henüz model kaydı bulunmuyor.";
+                    btnEmptyAction.Text = "+ Yeni Model";
+                    btnEmptyAction.Tag = "create_model";
+                }
+                else if (selectedBrand != null && selectedBrand.BrandId.HasValue && string.IsNullOrEmpty(search) && cmbModelStatus.SelectedIndex == 0 && cmbAvailability.SelectedIndex == 0)
+                {
+                    lblEmptyTitle.Text = "Bu markaya ait henüz model kaydı bulunmuyor.";
+                    btnEmptyAction.Text = "+ Model Ekle";
+                    btnEmptyAction.Tag = "create_model_for_brand";
+                }
+                else
+                {
+                    lblEmptyTitle.Text = "Arama kriterlerinize uygun kayıt bulunamadı.";
+                    btnEmptyAction.Text = "Filtreleri Temizle";
+                    btnEmptyAction.Tag = "clear_models";
+                }
+
+                btnEmptyAction.Left = Math.Max(16, (pnlEmptyState.Width - btnEmptyAction.Width) / 2);
+                return;
+            }
+
+            pnlEmptyState.Visible = false;
+            dgvModels.Visible = true;
+            dgvModels.Rows.Clear();
+
+            for (int i = 0; i < _pgModels.Count; i++)
+            {
+                AdminModelListItem m = _pgModels[i];
+                int idx = dgvModels.Rows.Add(
+                    "#" + m.ModelId.ToString(TrCulture),
+                    m.BrandName,
+                    m.Name,
+                    m.ListingCount.ToString("N0", TrCulture),
+                    m.IsActive ? "Aktif" : "Pasif",
+                    m.IsAvailable ? "Kullanılabilir" : "Kullanılamıyor",
+                    m.CreatedAt.ToLocalTime().ToString("dd.MM.yyyy", TrCulture));
+
+                dgvModels.Rows[idx].Tag = m.ModelId;
+            }
+
+            dgvModels.ClearSelection();
+        }
+
+        private AdminBrandStatisticsItem FindPgBrand(int brandId)
+        {
+            for (int i = 0; i < _pgBrands.Count; i++)
+            {
+                if (_pgBrands[i].BrandId == brandId) return _pgBrands[i];
+            }
+            return null;
+        }
+
+        private AdminModelListItem FindPgModel(int modelId)
+        {
+            for (int i = 0; i < _pgModels.Count; i++)
+            {
+                if (_pgModels[i].ModelId == modelId) return _pgModels[i];
+            }
+            return null;
+        }
+
+        private void RaiseSessionInvalidated(string message)
+        {
+            if (!string.IsNullOrWhiteSpace(message))
+            {
+                MessageBox.Show(FindForm(), message, "Gaziden — Oturum", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+
+            EventHandler handler = SessionInvalidated;
+            if (handler != null)
+            {
+                handler(this, EventArgs.Empty);
+            }
+        }
+
+        private async void TriggerPostgresRefreshAsync(int? forceBrandFilterId = null)
+        {
+            await RefreshPostgresAsync(forceBrandFilterId);
         }
 
         public void SetContext(PreviewAppContext appContext, SessionContext sessionContext)
@@ -155,13 +542,26 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
         {
             _isModelsTab = false;
             UpdateTabState();
-            RefreshData();
+            if (_isPostgresMode)
+            {
+                TriggerPostgresRefreshAsync();
+            }
+            else
+            {
+                RefreshData();
+            }
         }
 
         public void SwitchToModelsTab(int? filterBrandId = null)
         {
             _isModelsTab = true;
             UpdateTabState();
+
+            if (_isPostgresMode)
+            {
+                TriggerPostgresRefreshAsync(filterBrandId);
+                return;
+            }
 
             if (_appContext != null)
             {
@@ -465,7 +865,36 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         public void OpenBrandEditor(int? brandId)
         {
-            if (_isModalOpen || _appContext == null) return;
+            if (_isModalOpen) return;
+
+            if (_isPostgresMode)
+            {
+                if (_adminCatalogService == null || _sessionManager == null) return;
+                _isModalOpen = true;
+                bool saved = false;
+                bool invalidated = false;
+                try
+                {
+                    using (BrandEditorForm form = new BrandEditorForm(_adminCatalogService, _sessionManager, brandId))
+                    {
+                        if (form.ShowDialog(FindForm()) == DialogResult.OK)
+                        {
+                            saved = true;
+                        }
+                        invalidated = form.SessionInvalidated;
+                    }
+                }
+                finally
+                {
+                    _isModalOpen = false;
+                }
+
+                if (invalidated) RaiseSessionInvalidated(null);
+                else if (saved) TriggerPostgresRefreshAsync();
+                return;
+            }
+
+            if (_appContext == null) return;
             _isModalOpen = true;
             try
             {
@@ -486,7 +915,36 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         public void OpenModelEditor(int? modelId, int? preselectedBrandId)
         {
-            if (_isModalOpen || _appContext == null) return;
+            if (_isModalOpen) return;
+
+            if (_isPostgresMode)
+            {
+                if (_adminCatalogService == null || _sessionManager == null) return;
+                _isModalOpen = true;
+                bool saved = false;
+                bool invalidated = false;
+                try
+                {
+                    using (VehicleModelEditorForm form = new VehicleModelEditorForm(_adminCatalogService, _sessionManager, modelId, preselectedBrandId))
+                    {
+                        if (form.ShowDialog(FindForm()) == DialogResult.OK)
+                        {
+                            saved = true;
+                        }
+                        invalidated = form.SessionInvalidated;
+                    }
+                }
+                finally
+                {
+                    _isModalOpen = false;
+                }
+
+                if (invalidated) RaiseSessionInvalidated(null);
+                else if (saved) TriggerPostgresRefreshAsync();
+                return;
+            }
+
+            if (_appContext == null) return;
             _isModalOpen = true;
             try
             {
@@ -517,12 +975,26 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             BrandFilterItem sel = _isModelsTab ? (cmbBrandFilter.SelectedItem as BrandFilterItem) : null;
             OpenModelEditor(null, sel != null ? sel.BrandId : null);
         }
-        private void BtnRefresh_Click(object sender, EventArgs e) { RefreshData(); }
+        private void BtnRefresh_Click(object sender, EventArgs e)
+        {
+            if (_isPostgresMode) TriggerPostgresRefreshAsync();
+            else RefreshData();
+        }
         private void BtnBrands_Click(object sender, EventArgs e) { SwitchToBrandsTab(); }
         private void BtnModels_Click(object sender, EventArgs e) { SwitchToModelsTab(); }
 
-        private void BrandFilter_Changed(object sender, EventArgs e) { if (!_isInitializing) RefreshData(); }
-        private void ModelFilter_Changed(object sender, EventArgs e) { if (!_isInitializing) RefreshData(); }
+        private void BrandFilter_Changed(object sender, EventArgs e)
+        {
+            if (_isInitializing) return;
+            if (_isPostgresMode) TriggerPostgresRefreshAsync();
+            else RefreshData();
+        }
+        private void ModelFilter_Changed(object sender, EventArgs e)
+        {
+            if (_isInitializing) return;
+            if (_isPostgresMode) TriggerPostgresRefreshAsync();
+            else RefreshData();
+        }
 
         private void BtnBrandClear_Click(object sender, EventArgs e)
         {
@@ -534,7 +1006,8 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
                 cmbBrandSort.SelectedIndex = 0;
             }
             finally { _isInitializing = false; }
-            RefreshData();
+            if (_isPostgresMode) TriggerPostgresRefreshAsync();
+            else RefreshData();
         }
 
         private void BtnModelClear_Click(object sender, EventArgs e)
@@ -549,7 +1022,8 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
                 cmbModelSort.SelectedIndex = 0;
             }
             finally { _isInitializing = false; }
-            RefreshData();
+            if (_isPostgresMode) TriggerPostgresRefreshAsync();
+            else RefreshData();
         }
 
         private void BtnEmptyAction_Click(object sender, EventArgs e)
@@ -568,6 +1042,18 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         private void ShowBrandMenu(int brandId, Point loc)
         {
+            if (_isPostgresMode)
+            {
+                AdminBrandStatisticsItem bPg = FindPgBrand(brandId);
+                if (bPg == null) return;
+                _contextBrandId = brandId;
+                miBrandAddModel.Enabled = bPg.IsActive;
+                miBrandDeactivate.Visible = bPg.IsActive;
+                miBrandActivate.Visible = !bPg.IsActive;
+                cmsBrandActions.Show(dgvBrands, loc);
+                return;
+            }
+
             VehicleBrandModel b = _appContext.CatalogStore.GetBrandById(brandId);
             if (b == null) return;
             _contextBrandId = brandId;
@@ -579,6 +1065,17 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         private void ShowModelMenu(int modelId, Point loc)
         {
+            if (_isPostgresMode)
+            {
+                AdminModelListItem mPg = FindPgModel(modelId);
+                if (mPg == null) return;
+                _contextModelId = modelId;
+                miModelDeactivate.Visible = mPg.IsActive;
+                miModelActivate.Visible = !mPg.IsActive;
+                cmsModelActions.Show(dgvModels, loc);
+                return;
+            }
+
             VehicleModelEntry m = _appContext.CatalogStore.GetModelById(modelId);
             if (m == null) return;
             _contextModelId = modelId;
@@ -639,8 +1136,20 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
         private void MiBrandEdit_Click(object sender, EventArgs e) { OpenBrandEditor(_contextBrandId); }
         private void MiBrandAddModel_Click(object sender, EventArgs e) { OpenModelEditor(null, _contextBrandId); }
 
-        private void MiBrandDeactivate_Click(object sender, EventArgs e)
+        private async void MiBrandDeactivate_Click(object sender, EventArgs e)
         {
+            if (_isMutating) return;
+
+            if (_isPostgresMode)
+            {
+                AdminBrandStatisticsItem bPg = FindPgBrand(_contextBrandId);
+                if (bPg == null || _adminCatalogService == null) return;
+                if (MessageBox.Show(FindForm(), string.Format(TrCulture, "'{0}' markasını pasifleştirmek istediğinizden emin misiniz?\n\nMevcut ilanlar silinmez ve görünürlüğü korunur; ancak yeni ilanlarda bu marka ve modelleri seçilemez.", bPg.Name), "Gaziden - Marka Pasifleştirme", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+
+                await ExecuteBrandMutationAsync(() => _adminCatalogService.SetBrandActiveAsync(_contextBrandId, false));
+                return;
+            }
+
             VehicleBrandModel b = _appContext.CatalogStore.GetBrandById(_contextBrandId);
             if (b == null) return;
             if (MessageBox.Show(string.Format(TrCulture, "'{0}' markasını pasifleştirmek istediğinizden emin misiniz?\n\nMevcut ilanlar silinmez ancak yeni ilanlarda bu marka ve modelleri seçilemez.", b.Name), "Gaziden - Marka Pasifleştirme", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
@@ -653,8 +1162,17 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             RefreshData();
         }
 
-        private void MiBrandActivate_Click(object sender, EventArgs e)
+        private async void MiBrandActivate_Click(object sender, EventArgs e)
         {
+            if (_isMutating) return;
+
+            if (_isPostgresMode)
+            {
+                if (_adminCatalogService == null) return;
+                await ExecuteBrandMutationAsync(() => _adminCatalogService.SetBrandActiveAsync(_contextBrandId, true));
+                return;
+            }
+
             string err;
             if (!_appContext.CatalogStore.SetBrandActive(_sessionContext, _appContext.UserStore, _contextBrandId, true, out err))
             {
@@ -663,8 +1181,20 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             RefreshData();
         }
 
-        private void MiBrandDelete_Click(object sender, EventArgs e)
+        private async void MiBrandDelete_Click(object sender, EventArgs e)
         {
+            if (_isMutating) return;
+
+            if (_isPostgresMode)
+            {
+                AdminBrandStatisticsItem bPg = FindPgBrand(_contextBrandId);
+                if (bPg == null || _adminCatalogService == null) return;
+                if (MessageBox.Show(FindForm(), string.Format(TrCulture, "'{0}' (#{1}) markasını kalıcı olarak silmek istediğinizden emin misiniz?", bPg.Name, bPg.BrandId), "Gaziden - Marka Silme", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+
+                await ExecuteBrandMutationAsync(() => _adminCatalogService.DeleteBrandAsync(_contextBrandId));
+                return;
+            }
+
             VehicleBrandModel b = _appContext.CatalogStore.GetBrandById(_contextBrandId);
             if (b == null) return;
             if (MessageBox.Show(string.Format(TrCulture, "'{0}' (#{1}) markasını silmek istediğinizden emin misiniz?", b.Name, b.Id), "Gaziden - Marka Silme", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
@@ -679,8 +1209,17 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         private void MiModelEdit_Click(object sender, EventArgs e) { OpenModelEditor(_contextModelId, null); }
 
-        private void MiModelDeactivate_Click(object sender, EventArgs e)
+        private async void MiModelDeactivate_Click(object sender, EventArgs e)
         {
+            if (_isMutating) return;
+
+            if (_isPostgresMode)
+            {
+                if (_adminCatalogService == null) return;
+                await ExecuteModelMutationAsync(() => _adminCatalogService.SetModelActiveAsync(_contextModelId, false));
+                return;
+            }
+
             string err;
             if (!_appContext.CatalogStore.SetModelActive(_sessionContext, _appContext.UserStore, _contextModelId, false, out err))
             {
@@ -689,8 +1228,17 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             RefreshData();
         }
 
-        private void MiModelActivate_Click(object sender, EventArgs e)
+        private async void MiModelActivate_Click(object sender, EventArgs e)
         {
+            if (_isMutating) return;
+
+            if (_isPostgresMode)
+            {
+                if (_adminCatalogService == null) return;
+                await ExecuteModelMutationAsync(() => _adminCatalogService.SetModelActiveAsync(_contextModelId, true));
+                return;
+            }
+
             string err;
             if (!_appContext.CatalogStore.SetModelActive(_sessionContext, _appContext.UserStore, _contextModelId, true, out err))
             {
@@ -699,8 +1247,20 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             RefreshData();
         }
 
-        private void MiModelDelete_Click(object sender, EventArgs e)
+        private async void MiModelDelete_Click(object sender, EventArgs e)
         {
+            if (_isMutating) return;
+
+            if (_isPostgresMode)
+            {
+                AdminModelListItem mPg = FindPgModel(_contextModelId);
+                if (mPg == null || _adminCatalogService == null) return;
+                if (MessageBox.Show(FindForm(), string.Format(TrCulture, "'{0}' (#{1}) modelini kalıcı olarak silmek istediğinizden emin misiniz?", mPg.Name, mPg.ModelId), "Gaziden - Model Silme", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+
+                await ExecuteModelMutationAsync(() => _adminCatalogService.DeleteModelAsync(_contextModelId));
+                return;
+            }
+
             VehicleModelEntry m = _appContext.CatalogStore.GetModelById(_contextModelId);
             if (m == null) return;
             if (MessageBox.Show(string.Format(TrCulture, "'{0}' (#{1}) modelini silmek istediğinizden emin misiniz?", m.Name, m.Id), "Gaziden - Model Silme", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
@@ -711,6 +1271,78 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
                 MessageBox.Show(err, "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             RefreshData();
+        }
+
+        private async Task ExecuteBrandMutationAsync(Func<Task<AdminBrandMutationResult>> action)
+        {
+            _isMutating = true;
+            UseWaitCursor = true;
+            AdminBrandMutationResult result;
+            try
+            {
+                result = await action();
+            }
+            finally
+            {
+                _isMutating = false;
+                if (!IsDisposed) UseWaitCursor = false;
+            }
+
+            if (IsDisposed) return;
+
+            if (result == null || result.SessionInvalidated)
+            {
+                RaiseSessionInvalidated(result != null ? result.ErrorMessage : null);
+                return;
+            }
+
+            if (!result.IsSuccess)
+            {
+                MessageBox.Show(FindForm(), result.ErrorMessage ?? "Marka işlemi tamamlanamadı.", "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (result.IsCommitOutcomeUncertain)
+                {
+                    await RefreshPostgresAsync();
+                }
+                return;
+            }
+
+            await RefreshPostgresAsync();
+        }
+
+        private async Task ExecuteModelMutationAsync(Func<Task<AdminModelMutationResult>> action)
+        {
+            _isMutating = true;
+            UseWaitCursor = true;
+            AdminModelMutationResult result;
+            try
+            {
+                result = await action();
+            }
+            finally
+            {
+                _isMutating = false;
+                if (!IsDisposed) UseWaitCursor = false;
+            }
+
+            if (IsDisposed) return;
+
+            if (result == null || result.SessionInvalidated)
+            {
+                RaiseSessionInvalidated(result != null ? result.ErrorMessage : null);
+                return;
+            }
+
+            if (!result.IsSuccess)
+            {
+                MessageBox.Show(FindForm(), result.ErrorMessage ?? "Model işlemi tamamlanamadı.", "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (result.IsCommitOutcomeUncertain)
+                {
+                    await RefreshPostgresAsync();
+                }
+                return;
+            }
+
+            await RefreshPostgresAsync();
         }
 
         private void DgvBrands_CellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
