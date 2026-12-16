@@ -336,11 +336,40 @@ Gaziden yönetici panelinin tamamı gerçek **PostgreSQL 18.1 (`gaziden_db`, `ga
 Standart kullanıcı (`test_standard_user_regression.ps1`) ve Admin (`test_admin_regression.ps1`) regresyon paketleri tek bir pure 7-bit ASCII orchestration scripti altında birleştirildi:
 
 - `database/setup/test_full_regression.ps1` (`-Configuration Release -AllowWrite`)
-- `-AllowWrite` verilmediğinde yazma testleri atlanır ve süreç `ExitCode = 2` (PARTIAL) döndürür.
+- Alt paketler `-InputFormat None -File` ile canlı çıktı akışıyla çalıştırılır; `-AllowWrite` verilmediğinde yazma testleri atlanır ve süreç `ExitCode = 2` (PARTIAL) döndürür.
 
-### 3. Faz 6.6 Çevrimdışı Doğrulama Sonuçları
+### 3. Doğrulanmış Faz 6.6 Sonuçları
+
+#### A. Canlı Bütünleşik Tam Platform Regresyonu (`test_full_regression.ps1 -Configuration Release -AllowWrite`)
+
+- **Genel Sonuç:** `PASS` (`2/2` paket başarılı, `Process Exit Code: 0`)
+- **Standart Kullanıcı Regresyon Paketi (Faz 6.4.7):** `8/8 PASS`
+- **Admin Paneli Regresyon Paketi (Faz 6.5.7):** `7/7 PASS`
+- **Toplam Süre:** `46,94 saniye`
+- **Bilinçli `SKIPPED` Senaryoları (Canlı Veri Koruması):**
+  1. **Pasif kategori testi** (Standart Kullanıcı / Katalog): Canlı seed veri tabanında yalnızca 1 aktif araç kategorisi (`Otomobil`) bulunduğu ve seed kategorisi değiştirilmediği için `SKIPPED` bırakılmıştır.
+  2. **Son aktif Admin koruma testi** (`AdminUser` smoke): Canlı çoklu yönetici veri tabanındaki seed yönetici hesaplarını değiştirmemek için `SKIPPED` bırakılmıştır; bu iş kuralı Faz 5 otomatik SQL testlerinde ve iki eşzamanlı `psql` oturumuyla (Senaryo A) ayrıca doğrulanmıştır.
+
+#### B. Çevrimdışı Kontroller ve Manuel WinForms Doğrulaması
 
 - **Mock/InMemory referans taraması:** `0` eşleşme.
 - **Debug & Release MSBuild:** `0` hata, `0` uyarı.
+- **WinForms Designer parametresiz constructor kontrolü:** `21/21 PASS`.
+- **Çevrimdışı Admin regresyon testleri:** `41/41 PASS`.
 - **PowerShell 5.1 ASCII & Parser kontrolü:** `test_full_regression.ps1` `0` non-ASCII byte, `0` parser hatası.
-- **Canlı tam platform regresyonu (`test_full_regression.ps1 -Configuration Release -AllowWrite`):** Kullanıcı tarafından canlı PostgreSQL ortamında çalıştırılmayı beklemektedir.
+- **Kullanıcı onaylı manuel WinForms kontrolleri (Mock temizliği sonrası):** Standart kullanıcı ve Admin giriş, navigasyon, CRUD ve rapor akışları başarıyla doğrulandı.
+
+---
+
+## Faz 6 (6.1–6.6) Genel Kapanış Özeti
+
+| Faz | Kapsam | Doğrulama Durumu |
+|---|---|---|
+| **6.1** | Read-only teknik keşif ve backend mimari planlama | Tamamlandı |
+| **6.2** | Veri erişim çekirdeği (`Npgsql 8.0.9`, `gaziden_app`, `PasswordHasher`, `PostgresErrorTranslator`) | Canlı `8/8` + Rol `7/7` + Çevrimdışı `34/34` PASS |
+| **6.3** | Gerçek kimlik doğrulama, kayıt ve oturum yönetimi (`LoginForm`, `RegisterForm`, `SessionManager`) | Canlı `13/13` + Çevrimdışı `27/27` PASS |
+| **6.4** | Standart kullanıcı ekranlarının tamamı (Katalog, Ana Sayfa, İlan CRUD, Favori, Profil/Parola) | Canlı `8/8` + Manuel WinForms PASS |
+| **6.5** | Yönetici panelinin tamamı (Dashboard, Kullanıcı, İlan/Moderasyon, Taşıt Kataloğu, 15 Rapor) | Canlı `7/7` + Manuel WinForms PASS |
+| **6.6** | Mock/Önizleme temizliği (`-9.660` satır) ve tam platform bütünleşik regresyon (`test_full_regression.ps1`) | Canlı `8/8 + 7/7 PASS` (`46,94 s`) + Manuel WinForms PASS |
+
+**Sonuç:** Gaziden WinForms masaüstü uygulamasının tüm standart kullanıcı ve yönetici ekranları yalnızca gerçek PostgreSQL 18.1 (`gaziden_db`, `gaziden_app`) altyapısı üzerinden çalışmakta olup Faz 6 başarıyla tamamlanmıştır.

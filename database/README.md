@@ -112,7 +112,7 @@ Veri tabanı `UTF-8` kodlamalı olmalıdır. Marka, model, kategori, şehir ve i
 - **Faz 5 Tamamlananlar:** `04_views.sql` (6 View), `05_procedures.sql` (3 yardımcı fonksiyon + 9 Stored Procedure), `06_triggers.sql` (19 Trigger: 12 BEFORE, 1 AFTER Row, 6 Constraint Trigger), `08_report_queries.sql` (15 `fn_report_*` rapor fonksiyonu), 54/54 otomatik + 5/5 eşzamanlılık doğrulaması.
 - **Faz 6.2 Tamamlananlar:** `Npgsql 8.0.9`, `DatabaseConfig`, `DbConnectionFactory` (`NpgsqlDataSource`), `PostgresErrorTranslator`, `PasswordHasher` (PBKDF2-HMAC-SHA256 600k), `AppServiceContainer`, `database/setup/01_application_role.sql` (`gaziden_app`, **7/7 PASS**), native `--db-smoke-test` (**8/8 PASS**).
 - **Faz 6.3–6.5 Tamamlananlar:** Gerçek kimlik doğrulama ve oturum yönetimi (`LoginForm`, `RegisterForm`, `SessionManager`), tüm standart kullanıcı ekranları (`MainForm`, `HomeControl`, `ListingDetailForm`, `CreateListingForm`, `EditListingForm`, `MyListingsControl`, `FavoritesControl`, `ProfileControl` — **8/8 PASS** `test_standard_user_regression.ps1`) ve tüm yönetici ekranları (`AdminForm`, `AdminDashboardControl`, `UserManagementControl`, `ListingManagementControl`, `VehicleManagementControl`, `ReportsControl` 15/15 rapor — **7/7 PASS** `test_admin_regression.ps1`).
-- **Faz 6.6 Tamamlananlar:** Tüm `Data/Mock/` ve `Services/Reports/` Mock bileşenleri ve önizleme modu kodları kaldırıldı; tüm uygulama yalnızca PostgreSQL servisleri üzerinden çalışmaktadır.
+- **Faz 6.6 Tamamlananlar (PostgreSQL 18.1 Doğrulandı):** Tüm `Data/Mock/` ve `Services/Reports/` Mock bileşenleri ile önizleme modu kodları kaldırıldı; tüm uygulama yalnızca PostgreSQL servisleri üzerinden çalışmaktadır. `test_full_regression.ps1` canlı doğrulaması **Standart Kullanıcı 8/8 PASS + Admin 7/7 PASS** (`46,94 s`, `ExitCode = 0`) ve Mock temizliği sonrası manuel WinForms kontrolleriyle onaylanmıştır.
 
 ## 15. C# Uygulama Entegrasyonu ve Tam Platform Regresyonu
 Tüm standart kullanıcı ve yönetici ekranları canlı `gaziden_db` (`gaziden_app`) altyapısına bağlıdır. Tam platform (Standart Kullanıcı + Admin) regresyon testi tek komutla çalıştırılabilir:
@@ -120,3 +120,5 @@ Tüm standart kullanıcı ve yönetici ekranları canlı `gaziden_db` (`gaziden_
 ```powershell
 powershell -ExecutionPolicy Bypass -File database\setup\test_full_regression.ps1 -Configuration Release -AllowWrite
 ```
+
+*(Not: Canlı seed verilerini korumak amacıyla **pasif kategori testi** ve **son aktif Admin koruma testi** canlı smoke paketlerinde bilinçli olarak `SKIPPED` bırakılmıştır; son aktif Admin kuralı Faz 5 SQL + eşzamanlı `psql` testleriyle doğrulanmıştır.)*
