@@ -108,10 +108,15 @@ Veri tabanı `UTF-8` kodlamalı olmalıdır. Marka, model, kategori, şehir ve i
 - `listing_images.mime_type` sütunu yalnızca metin değerini denetler; ikili verinin gerçekten geçerli JPEG/PNG sihirli baytlarına (magic bytes) sahip olup olmadığı uygulama katmanında doğrulanmalıdır.
 - Procedure'lere gönderilen `p_actor_user_id` parametresi tek başına gerçek kimlik doğrulaması sağlamaz; Faz 6'da doğrulanmış C# oturum bağlamından aktarılacaktır.
 
-## 14. Faz 5–6.2 Durumu ve Sonraki Adımlar
+## 14. Faz 5–6.6 Durumu ve Entegrasyon Özeti
 - **Faz 5 Tamamlananlar:** `04_views.sql` (6 View), `05_procedures.sql` (3 yardımcı fonksiyon + 9 Stored Procedure), `06_triggers.sql` (19 Trigger: 12 BEFORE, 1 AFTER Row, 6 Constraint Trigger), `08_report_queries.sql` (15 `fn_report_*` rapor fonksiyonu), 54/54 otomatik + 5/5 eşzamanlılık doğrulaması.
-- **Faz 6.2 Tamamlananlar (PostgreSQL 18.1 Doğrulandı):** `Npgsql 8.0.9`, `DatabaseConfig`, `DbConnectionFactory` (`NpgsqlDataSource`), `PostgresErrorTranslator`, `PasswordHasher` (PBKDF2-HMAC-SHA256 600k), `AppServiceContainer`, `database/setup/01_application_role.sql` (`gaziden_app`, **7/7 PASS** `phase6_2_role_privilege_tests.sql`), native `--db-smoke-test` (**8/8 checkpoint PASS**, `Process Exit Code: 0`).
-- **Faz 6.3+ (Sıradaki Fazlar):** Gerçek kimlik doğrulama (`LoginForm`/`RegisterForm`), Repository/Service entegrasyonu ve 15 PostgreSQL raporunun `ReportsControl`'e bağlanması.
+- **Faz 6.2 Tamamlananlar:** `Npgsql 8.0.9`, `DatabaseConfig`, `DbConnectionFactory` (`NpgsqlDataSource`), `PostgresErrorTranslator`, `PasswordHasher` (PBKDF2-HMAC-SHA256 600k), `AppServiceContainer`, `database/setup/01_application_role.sql` (`gaziden_app`, **7/7 PASS**), native `--db-smoke-test` (**8/8 PASS**).
+- **Faz 6.3–6.5 Tamamlananlar:** Gerçek kimlik doğrulama ve oturum yönetimi (`LoginForm`, `RegisterForm`, `SessionManager`), tüm standart kullanıcı ekranları (`MainForm`, `HomeControl`, `ListingDetailForm`, `CreateListingForm`, `EditListingForm`, `MyListingsControl`, `FavoritesControl`, `ProfileControl` — **8/8 PASS** `test_standard_user_regression.ps1`) ve tüm yönetici ekranları (`AdminForm`, `AdminDashboardControl`, `UserManagementControl`, `ListingManagementControl`, `VehicleManagementControl`, `ReportsControl` 15/15 rapor — **7/7 PASS** `test_admin_regression.ps1`).
+- **Faz 6.6 Tamamlananlar:** Tüm `Data/Mock/` ve `Services/Reports/` Mock bileşenleri ve önizleme modu kodları kaldırıldı; tüm uygulama yalnızca PostgreSQL servisleri üzerinden çalışmaktadır.
 
-## 15. C# Uygulama Entegrasyonu Durumu
-Faz 6.2 itibarıyla C# veri erişim çekirdeği ve `Npgsql 8.0.9` canlı `gaziden_db` (`gaziden_app`) bağlantısıyla doğrulanmıştır. WinForms arayüzlerinin gerçek PostgreSQL akışlarına bağlanması **Faz 6.3–6.5** kapsamında gerçekleştirilecektir.
+## 15. C# Uygulama Entegrasyonu ve Tam Platform Regresyonu
+Tüm standart kullanıcı ve yönetici ekranları canlı `gaziden_db` (`gaziden_app`) altyapısına bağlıdır. Tam platform (Standart Kullanıcı + Admin) regresyon testi tek komutla çalıştırılabilir:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File database\setup\test_full_regression.ps1 -Configuration Release -AllowWrite
+```

@@ -7,7 +7,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.Security;
 using Gaziden_VTYS_Proje.Services;
@@ -40,14 +39,10 @@ namespace Gaziden_VTYS_Proje.UI.Controls
         private readonly List<ListingPreviewModel> _allListings = new List<ListingPreviewModel>();
         private readonly List<Image> _ownedCardImages = new List<Image>();
         private readonly HashSet<int> _inFlightFavoriteIds = new HashSet<int>();
-        private InMemoryListingStore _listingStore;
-        private InMemoryFavoriteStore _favoriteStore;
-        private InMemoryUserStore _userStore;
         private ListingService _listingService;
         private CatalogService _catalogService;
         private FavoriteService _favoriteService;
         private SessionManager _sessionManager;
-        private bool _isPostgresMode;
         private bool _postgresFiltersInitialized;
         private long _totalVisibleCount;
         private long _requestSequence;
@@ -117,13 +112,9 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 return;
             }
 
-            if (_isPostgresMode)
+            if (_listingService != null && _catalogService != null)
             {
                 BeginPostgresInitialize();
-            }
-            else
-            {
-                InitializeListingsData();
             }
         }
 
@@ -160,10 +151,6 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             _catalogService = catalogService;
             _favoriteService = favoriteService;
             _sessionManager = sessionManager;
-            _isPostgresMode = true;
-            _listingStore = null;
-            _favoriteStore = null;
-            _userStore = null;
         }
 
         public void CancelPendingOperations()
@@ -175,7 +162,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         public async Task RefreshPostgresAsync()
         {
-            if (!_isPostgresMode || IsDisposed)
+            if (_listingService == null || _catalogService == null || IsDisposed)
             {
                 return;
             }
@@ -196,7 +183,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private async Task InitializePostgresDataAsync()
         {
-            if (!_isPostgresMode || IsDisposed)
+            if (_listingService == null || _catalogService == null || IsDisposed)
             {
                 return;
             }
@@ -302,8 +289,8 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             cmbMaxYear.SelectedIndex = 0;
 
             StringComparer trComparer = StringComparer.Create(TrCulture, true);
-            PopulateDistinctCombo(cmbFuelType, MockVehicleCatalog.FuelTypes, trComparer);
-            PopulateDistinctCombo(cmbTransmission, MockVehicleCatalog.Transmissions, trComparer);
+            PopulateDistinctCombo(cmbFuelType, VehicleDomainOptions.FuelTypes, trComparer);
+            PopulateDistinctCombo(cmbTransmission, VehicleDomainOptions.Transmissions, trComparer);
         }
 
         private async Task LoadPostgresModelsForSelectedBrandAsync(int? brandId)
@@ -419,7 +406,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private async Task ApplyPostgresFiltersAsync()
         {
-            if (!_isPostgresMode || IsDisposed)
+            if (_listingService == null || IsDisposed)
             {
                 return;
             }
@@ -546,182 +533,9 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             _ownedCardImages.Clear();
         }
 
-        public void SetListingStore(InMemoryListingStore store)
-        {
-            _listingStore = store;
-            if (_dataLoaded)
-            {
-                RefreshFromStore(null);
-            }
-        }
-
-        public void SetFavoriteStore(InMemoryFavoriteStore favoriteStore)
-        {
-            _favoriteStore = favoriteStore;
-        }
-
-        public void SetUserStore(InMemoryUserStore userStore)
-        {
-            _userStore = userStore;
-            if (_dataLoaded)
-            {
-                RefreshFromStore(null);
-            }
-        }
-
-        private IEnumerable<ListingPreviewModel> GetVisibleActiveListings()
-        {
-            if (_listingStore != null)
-            {
-                return _listingStore.GetVisibleListings(_userStore);
-            }
-
-            return MockListingDataProvider.GetSampleListings();
-        }
-
-        public void EnsureDataLoaded()
-        {
-            if (!_dataLoaded)
-            {
-                InitializeListingsData();
-            }
-        }
-
-        public void RefreshFromStore(int? newlyAddedListingId = null)
-        {
-            if (_listingStore == null)
-            {
-                return;
-            }
-
-            if (!_dataLoaded)
-            {
-                InitializeListingsData();
-                return;
-            }
-
-            string prevBrand = cmbBrand.SelectedItem as string;
-            string prevModel = cmbModel.SelectedItem as string;
-            string prevMinYear = cmbMinYear.SelectedItem as string;
-            string prevMaxYear = cmbMaxYear.SelectedItem as string;
-            string prevFuel = cmbFuelType.SelectedItem as string;
-            string prevTrans = cmbTransmission.SelectedItem as string;
-            string prevCity = cmbCity.SelectedItem as string;
-
-            _isInitializing = true;
-            try
-            {
-                _allListings.Clear();
-                _allListings.AddRange(GetVisibleActiveListings());
-
-                PopulateFilterOptions(preservePrices: true);
-                RestoreComboSelection(cmbBrand, prevBrand);
-                UpdateModelFilterOptions(cmbBrand.SelectedItem as string);
-                RestoreComboSelection(cmbModel, prevModel);
-                RestoreComboSelection(cmbMinYear, prevMinYear);
-                RestoreComboSelection(cmbMaxYear, prevMaxYear);
-                RestoreComboSelection(cmbFuelType, prevFuel);
-                RestoreComboSelection(cmbTransmission, prevTrans);
-                RestoreComboSelection(cmbCity, prevCity);
-            }
-            finally
-            {
-                _isInitializing = false;
-            }
-
-            ApplyFiltersAndSort();
-
-            if (newlyAddedListingId.HasValue)
-            {
-                bool isVisible = flpListings.Controls
-                    .OfType<ListingCardControl>()
-                    .Any(c => c.ListingId == newlyAddedListingId.Value);
-
-                if (!isVisible)
-                {
-                    lblFilterError.ForeColor = AppTheme.Dark;
-                    lblFilterError.Text = "Yeni ilanınız eklendi; ancak aktif filtreler veya arama nedeniyle şu an listede gizleniyor.";
-                }
-            }
-        }
-
-        private static void RestoreComboSelection(ComboBox combo, string previousValue)
-        {
-            if (string.IsNullOrEmpty(previousValue))
-            {
-                return;
-            }
-
-            int idx = combo.Items.IndexOf(previousValue);
-            if (idx >= 0)
-            {
-                combo.SelectedIndex = idx;
-            }
-        }
-
         private bool IsInDesignMode()
         {
             return LicenseManager.UsageMode == LicenseUsageMode.Designtime || DesignMode;
-        }
-
-        private void InitializeListingsData()
-        {
-            _isInitializing = true;
-            try
-            {
-                _allListings.Clear();
-                _allListings.AddRange(GetVisibleActiveListings());
-
-                PopulateFilterOptions(preservePrices: false);
-                PopulateSortOptions();
-                _dataLoaded = true;
-            }
-            finally
-            {
-                _isInitializing = false;
-            }
-
-            ApplyFiltersAndSort();
-        }
-
-        private void PopulateFilterOptions(bool preservePrices)
-        {
-            StringComparer trComparer = StringComparer.Create(TrCulture, true);
-
-            cmbBrand.Items.Clear();
-            cmbBrand.Items.Add(AllOption);
-            foreach (string brand in _allListings.Select(x => x.Brand).Distinct(trComparer).OrderBy(x => x, trComparer))
-            {
-                cmbBrand.Items.Add(brand);
-            }
-            cmbBrand.SelectedIndex = 0;
-
-            UpdateModelFilterOptions(null);
-
-            cmbMinYear.Items.Clear();
-            cmbMaxYear.Items.Clear();
-            cmbMinYear.Items.Add(AllOption);
-            cmbMaxYear.Items.Add(AllOption);
-
-            int minYear = _allListings.Count > 0 ? Math.Min(2015, _allListings.Min(x => x.ModelYear)) : 2015;
-            int maxYear = _allListings.Count > 0 ? Math.Max(DateTime.Today.Year, _allListings.Max(x => x.ModelYear)) : DateTime.Today.Year;
-            for (int year = maxYear; year >= minYear; year--)
-            {
-                cmbMinYear.Items.Add(year.ToString(TrCulture));
-                cmbMaxYear.Items.Add(year.ToString(TrCulture));
-            }
-            cmbMinYear.SelectedIndex = 0;
-            cmbMaxYear.SelectedIndex = 0;
-
-            PopulateDistinctCombo(cmbFuelType, _allListings.Select(x => x.FuelType), trComparer);
-            PopulateDistinctCombo(cmbTransmission, _allListings.Select(x => x.Transmission), trComparer);
-            PopulateDistinctCombo(cmbCity, _allListings.Select(x => x.City), trComparer);
-
-            if (!preservePrices)
-            {
-                nudMinPrice.Value = 0;
-                nudMaxPrice.Value = 0;
-            }
         }
 
         private static void PopulateDistinctCombo(ComboBox combo, IEnumerable<string> values, StringComparer comparer)
@@ -733,25 +547,6 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 combo.Items.Add(val);
             }
             combo.SelectedIndex = 0;
-        }
-
-        private void UpdateModelFilterOptions(string selectedBrand)
-        {
-            StringComparer trComparer = StringComparer.Create(TrCulture, true);
-
-            IEnumerable<ListingPreviewModel> source = _allListings;
-            if (!string.IsNullOrEmpty(selectedBrand) && !string.Equals(selectedBrand, AllOption, StringComparison.Ordinal))
-            {
-                source = source.Where(x => string.Equals(x.Brand, selectedBrand, StringComparison.OrdinalIgnoreCase));
-            }
-
-            cmbModel.Items.Clear();
-            cmbModel.Items.Add(AllOption);
-            foreach (string model in source.Select(x => x.Model).Distinct(trComparer).OrderBy(x => x, trComparer))
-            {
-                cmbModel.Items.Add(model);
-            }
-            cmbModel.SelectedIndex = 0;
         }
 
         private void PopulateSortOptions()
@@ -770,14 +565,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
         public void SetSearchQuery(string query)
         {
             _searchQuery = (query ?? string.Empty).Trim();
-            if (_isPostgresMode)
-            {
-                TriggerPostgresSearchOrFilter();
-                return;
-            }
-
-            EnsureDataLoaded();
-            ApplyFiltersAndSort();
+            TriggerPostgresSearchOrFilter();
         }
 
         private async void TriggerPostgresSearchOrFilter()
@@ -787,26 +575,14 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         public void ClearAllFilters(bool notifySearchReset)
         {
-            if (!_isPostgresMode)
-            {
-                EnsureDataLoaded();
-            }
-
             _isInitializing = true;
             try
             {
                 _searchQuery = string.Empty;
                 if (cmbBrand.Items.Count > 0) cmbBrand.SelectedIndex = 0;
-                if (_isPostgresMode)
-                {
-                    cmbModel.Items.Clear();
-                    cmbModel.Items.Add(new FilterOptionItem(null, AllOption));
-                    cmbModel.SelectedIndex = 0;
-                }
-                else
-                {
-                    UpdateModelFilterOptions(null);
-                }
+                cmbModel.Items.Clear();
+                cmbModel.Items.Add(new FilterOptionItem(null, AllOption));
+                cmbModel.SelectedIndex = 0;
 
                 nudMinPrice.Value = 0;
                 nudMaxPrice.Value = 0;
@@ -832,14 +608,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 }
             }
 
-            if (_isPostgresMode)
-            {
-                TriggerPostgresSearchOrFilter();
-            }
-            else
-            {
-                ApplyFiltersAndSort();
-            }
+            TriggerPostgresSearchOrFilter();
         }
 
         private async void CmbBrand_SelectedIndexChanged(object sender, EventArgs e)
@@ -849,15 +618,8 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 return;
             }
 
-            if (_isPostgresMode)
-            {
-                FilterOptionItem selectedBrandOpt = cmbBrand.SelectedItem as FilterOptionItem;
-                await LoadPostgresModelsForSelectedBrandAsync(selectedBrandOpt != null ? selectedBrandOpt.Id : null);
-                return;
-            }
-
-            string selectedBrand = cmbBrand.SelectedItem as string;
-            UpdateModelFilterOptions(selectedBrand);
+            FilterOptionItem selectedBrandOpt = cmbBrand.SelectedItem as FilterOptionItem;
+            await LoadPostgresModelsForSelectedBrandAsync(selectedBrandOpt != null ? selectedBrandOpt.Id : null);
         }
 
         private async void CmbSort_SelectedIndexChanged(object sender, EventArgs e)
@@ -867,24 +629,12 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 return;
             }
 
-            if (_isPostgresMode)
-            {
-                await ApplyPostgresFiltersAsync();
-                return;
-            }
-
-            ApplyFiltersAndSort();
+            await ApplyPostgresFiltersAsync();
         }
 
         private async void BtnFilter_Click(object sender, EventArgs e)
         {
-            if (_isPostgresMode)
-            {
-                await ApplyPostgresFiltersAsync();
-                return;
-            }
-
-            ApplyFiltersAndSort();
+            await ApplyPostgresFiltersAsync();
         }
 
         private void BtnClearFilters_Click(object sender, EventArgs e)
@@ -895,119 +645,6 @@ namespace Gaziden_VTYS_Proje.UI.Controls
         private void BtnEmptyClearFilters_Click(object sender, EventArgs e)
         {
             ClearAllFilters(notifySearchReset: true);
-        }
-
-        public bool ApplyFiltersAndSort()
-        {
-            EnsureDataLoaded();
-            lblFilterError.ForeColor = AppTheme.Error;
-            lblFilterError.Text = string.Empty;
-
-            decimal minPrice = nudMinPrice.Value;
-            decimal maxPrice = nudMaxPrice.Value;
-            if (minPrice > 0 && maxPrice > 0 && minPrice > maxPrice)
-            {
-                lblFilterError.Text = "Minimum fiyat, maksimum fiyattan büyük olamaz.";
-                return false;
-            }
-
-            int? minYear = ParseSelectedYear(cmbMinYear);
-            int? maxYear = ParseSelectedYear(cmbMaxYear);
-            if (minYear.HasValue && maxYear.HasValue && minYear.Value > maxYear.Value)
-            {
-                lblFilterError.Text = "Minimum model yılı, maksimum model yılından büyük olamaz.";
-                return false;
-            }
-
-            IEnumerable<ListingPreviewModel> query = _allListings;
-
-            if (!string.IsNullOrWhiteSpace(_searchQuery))
-            {
-                CompareInfo compareInfo = TrCulture.CompareInfo;
-                string term = _searchQuery;
-                query = query.Where(item =>
-                    compareInfo.IndexOf(item.Title ?? string.Empty, term, CompareOptions.IgnoreCase) >= 0 ||
-                    compareInfo.IndexOf(item.Brand ?? string.Empty, term, CompareOptions.IgnoreCase) >= 0 ||
-                    compareInfo.IndexOf(item.Model ?? string.Empty, term, CompareOptions.IgnoreCase) >= 0);
-            }
-
-            string selectedBrand = GetSelectedFilterValue(cmbBrand);
-            if (selectedBrand != null)
-            {
-                query = query.Where(x => string.Equals(x.Brand, selectedBrand, StringComparison.OrdinalIgnoreCase));
-            }
-
-            string selectedModel = GetSelectedFilterValue(cmbModel);
-            if (selectedModel != null)
-            {
-                query = query.Where(x => string.Equals(x.Model, selectedModel, StringComparison.OrdinalIgnoreCase));
-            }
-
-            if (minPrice > 0)
-            {
-                query = query.Where(x => x.Price >= minPrice);
-            }
-
-            if (maxPrice > 0)
-            {
-                query = query.Where(x => x.Price <= maxPrice);
-            }
-
-            if (minYear.HasValue)
-            {
-                query = query.Where(x => x.ModelYear >= minYear.Value);
-            }
-
-            if (maxYear.HasValue)
-            {
-                query = query.Where(x => x.ModelYear <= maxYear.Value);
-            }
-
-            string selectedFuel = GetSelectedFilterValue(cmbFuelType);
-            if (selectedFuel != null)
-            {
-                query = query.Where(x => string.Equals(x.FuelType, selectedFuel, StringComparison.OrdinalIgnoreCase));
-            }
-
-            string selectedTransmission = GetSelectedFilterValue(cmbTransmission);
-            if (selectedTransmission != null)
-            {
-                query = query.Where(x => string.Equals(x.Transmission, selectedTransmission, StringComparison.OrdinalIgnoreCase));
-            }
-
-            string selectedCity = GetSelectedFilterValue(cmbCity);
-            if (selectedCity != null)
-            {
-                query = query.Where(x => string.Equals(x.City, selectedCity, StringComparison.OrdinalIgnoreCase));
-            }
-
-            query = ApplySorting(query);
-
-            List<ListingPreviewModel> results = query.ToList();
-            RenderListings(results);
-            return true;
-        }
-
-        private IEnumerable<ListingPreviewModel> ApplySorting(IEnumerable<ListingPreviewModel> source)
-        {
-            string sortOption = cmbSort.SelectedItem as string;
-            switch (sortOption)
-            {
-                case "Fiyat Artan":
-                    return source.OrderBy(x => x.Price).ThenByDescending(x => x.ListingDate);
-                case "Fiyat Azalan":
-                    return source.OrderByDescending(x => x.Price).ThenByDescending(x => x.ListingDate);
-                case "Model Yılı Artan":
-                    return source.OrderBy(x => x.ModelYear).ThenByDescending(x => x.ListingDate);
-                case "Model Yılı Azalan":
-                    return source.OrderByDescending(x => x.ModelYear).ThenByDescending(x => x.ListingDate);
-                case "Kilometre Artan":
-                    return source.OrderBy(x => x.Mileage).ThenByDescending(x => x.ListingDate);
-                case "Kilometre Azalan":
-                    return source.OrderByDescending(x => x.Mileage).ThenByDescending(x => x.ListingDate);
-                default:
-                    return source.OrderByDescending(x => x.ListingDate).ThenByDescending(x => x.Id);
-            }
         }
 
         private static string GetSelectedFilterValue(ComboBox combo)
@@ -1033,26 +670,22 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private void RenderListings(List<ListingPreviewModel> listings)
         {
-            long totalForLabel = _isPostgresMode ? _totalVisibleCount : _allListings.Count;
             lblResultCount.Text = string.Format(
                 TrCulture,
                 "{0} ilan gösteriliyor (Toplam: {1})",
                 listings.Count,
-                totalForLabel);
+                _totalVisibleCount);
 
             flpListings.SuspendLayout();
             try
             {
                 ClearListingCards();
 
-                if (_isPostgresMode)
+                for (int i = 0; i < listings.Count; i++)
                 {
-                    for (int i = 0; i < listings.Count; i++)
+                    if (listings[i] != null && listings[i].CoverImage != null)
                     {
-                        if (listings[i] != null && listings[i].CoverImage != null)
-                        {
-                            _ownedCardImages.Add(listings[i].CoverImage);
-                        }
+                        _ownedCardImages.Add(listings[i].CoverImage);
                     }
                 }
 
@@ -1069,7 +702,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 foreach (ListingPreviewModel item in listings)
                 {
                     ListingCardControl card = new ListingCardControl();
-                    card.AutoToggleModelOnFavoriteClick = !_isPostgresMode && _favoriteStore == null;
+                    card.AutoToggleModelOnFavoriteClick = false;
                     card.BindListing(item);
                     card.ListingClicked += Card_ListingClicked;
                     card.FavoriteToggled += Card_FavoriteToggled;
@@ -1104,10 +737,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 ctrl.Dispose();
             }
 
-            if (_isPostgresMode)
-            {
-                DisposeOwnedCardImages();
-            }
+            DisposeOwnedCardImages();
         }
 
         private void Card_ListingClicked(object sender, int listingId)
@@ -1127,22 +757,12 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private async void Card_FavoriteToggled(object sender, int listingId)
         {
-            if (_isPostgresMode)
-            {
-                await TogglePostgresFavoriteAsync(sender as ListingCardControl, listingId);
-                return;
-            }
-
-            if (_favoriteStore != null && _listingStore != null)
-            {
-                bool isNowFavorite;
-                _favoriteStore.ToggleFavorite(_listingStore.CurrentUserId, listingId, out isNowFavorite);
-            }
+            await TogglePostgresFavoriteAsync(sender as ListingCardControl, listingId);
         }
 
         private async Task TogglePostgresFavoriteAsync(ListingCardControl card, int listingId)
         {
-            if (!_isPostgresMode || _favoriteService == null || listingId <= 0 || _inFlightFavoriteIds.Contains(listingId))
+            if (_favoriteService == null || listingId <= 0 || _inFlightFavoriteIds.Contains(listingId))
             {
                 return;
             }

@@ -7,7 +7,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.Security;
 using Gaziden_VTYS_Proje.Services;
@@ -21,10 +20,8 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private readonly List<Bitmap> _rowThumbnails = new List<Bitmap>();
         private readonly List<ListingPreviewModel> _postgresListings = new List<ListingPreviewModel>();
-        private InMemoryListingStore _listingStore;
         private ListingService _listingService;
         private SessionManager _sessionManager;
-        private bool _isPostgresMode;
         private bool _isMutating;
         private CancellationTokenSource _loadCts;
         private ListingStatus? _selectedStatusFilter;
@@ -106,13 +103,9 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 return;
             }
 
-            if (_isPostgresMode)
+            if (_listingService != null)
             {
                 BeginPostgresRefresh();
-            }
-            else if (_listingStore != null)
-            {
-                RefreshData();
             }
         }
 
@@ -130,8 +123,6 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
             _listingService = listingService;
             _sessionManager = sessionManager;
-            _isPostgresMode = true;
-            _listingStore = null;
         }
 
         public void CancelPendingOperations()
@@ -158,7 +149,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         public async Task RefreshPostgresAsync(int? selectListingIdAfterRefresh = null)
         {
-            if (!_isPostgresMode || IsDisposed)
+            if (_listingService == null || IsDisposed)
             {
                 return;
             }
@@ -282,15 +273,6 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             return LicenseManager.UsageMode == LicenseUsageMode.Designtime || DesignMode;
         }
 
-        public void SetListingStore(InMemoryListingStore store)
-        {
-            _listingStore = store;
-            if (!IsInDesignMode() && _listingStore != null)
-            {
-                RefreshData();
-            }
-        }
-
         private void PopulateSortOptions()
         {
             _isInitializing = true;
@@ -313,37 +295,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         public void RefreshData()
         {
-            if (_isPostgresMode)
-            {
-                ApplyFiltersAndRender(_postgresListings);
-                return;
-            }
-
-            if (_listingStore == null)
-            {
-                return;
-            }
-
-            List<ListingPreviewModel> ownerListings = _listingStore
-                .GetByOwnerId(_listingStore.CurrentUserId)
-                .ToList();
-
-            int totalCount = ownerListings.Count;
-            int activeCount = ownerListings.Count(x => x.Status == ListingStatus.Active);
-            int inactiveCount = ownerListings.Count(x => x.Status == ListingStatus.Inactive);
-            int soldCount = ownerListings.Count(x => x.Status == ListingStatus.Sold);
-
-            lblTotalCount.Text = totalCount.ToString(TrCulture);
-            lblActiveCount.Text = activeCount.ToString(TrCulture);
-            lblInactiveCount.Text = inactiveCount.ToString(TrCulture);
-            lblSoldCount.Text = soldCount.ToString(TrCulture);
-
-            btnAll.Text = string.Format(TrCulture, "Tüm İlanlar ({0})", totalCount);
-            btnActive.Text = string.Format(TrCulture, "Aktif ({0})", activeCount);
-            btnInactive.Text = string.Format(TrCulture, "Pasif ({0})", inactiveCount);
-            btnSold.Text = string.Format(TrCulture, "Satıldı ({0})", soldCount);
-
-            ApplyFiltersAndRender(ownerListings);
+            ApplyFiltersAndRender(_postgresListings);
         }
 
         private void ApplyFiltersAndRender(List<ListingPreviewModel> ownerListings)
@@ -763,16 +715,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private void ShowActionsMenuForListing(int listingId, Point locationInGrid)
         {
-            ListingPreviewModel listing = null;
-            if (_isPostgresMode)
-            {
-                listing = _postgresListings.FirstOrDefault(x => x.Id == listingId);
-            }
-            else if (_listingStore != null)
-            {
-                listing = _listingStore.GetById(listingId);
-            }
-
+            ListingPreviewModel listing = _postgresListings.FirstOrDefault(x => x.Id == listingId);
             if (listing == null)
             {
                 return;
@@ -805,47 +748,27 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private async void MiDeactivate_Click(object sender, EventArgs e)
         {
-            if (_isPostgresMode)
-            {
-                await ChangeListingStatusPostgresAsync(_contextListingId, ListingStatus.Inactive, requireConfirmation: false);
-                return;
-            }
-            ChangeListingStatus(_contextListingId, ListingStatus.Inactive, requireConfirmation: false);
+            await ChangeListingStatusPostgresAsync(_contextListingId, ListingStatus.Inactive, requireConfirmation: false);
         }
 
         private async void MiReactivate_Click(object sender, EventArgs e)
         {
-            if (_isPostgresMode)
-            {
-                await ChangeListingStatusPostgresAsync(_contextListingId, ListingStatus.Active, requireConfirmation: false);
-                return;
-            }
-            ChangeListingStatus(_contextListingId, ListingStatus.Active, requireConfirmation: false);
+            await ChangeListingStatusPostgresAsync(_contextListingId, ListingStatus.Active, requireConfirmation: false);
         }
 
         private async void MiMarkAsSold_Click(object sender, EventArgs e)
         {
-            if (_isPostgresMode)
-            {
-                await ChangeListingStatusPostgresAsync(_contextListingId, ListingStatus.Sold, requireConfirmation: true);
-                return;
-            }
-            ChangeListingStatus(_contextListingId, ListingStatus.Sold, requireConfirmation: true);
+            await ChangeListingStatusPostgresAsync(_contextListingId, ListingStatus.Sold, requireConfirmation: true);
         }
 
         private async void MiDelete_Click(object sender, EventArgs e)
         {
-            if (_isPostgresMode)
-            {
-                await DeleteListingPostgresAsync(_contextListingId, requireConfirmation: true);
-                return;
-            }
-            DeleteListing(_contextListingId, requireConfirmation: true);
+            await DeleteListingPostgresAsync(_contextListingId, requireConfirmation: true);
         }
 
         private async Task ChangeListingStatusPostgresAsync(int listingId, ListingStatus targetStatus, bool requireConfirmation)
         {
-            if (_isMutating || !_isPostgresMode)
+            if (_isMutating || _listingService == null)
             {
                 return;
             }
@@ -916,7 +839,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private async Task DeleteListingPostgresAsync(int listingId, bool requireConfirmation)
         {
-            if (_isMutating || !_isPostgresMode)
+            if (_isMutating || _listingService == null)
             {
                 return;
             }
@@ -986,82 +909,6 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             }
 
             await RefreshPostgresAsync();
-        }
-
-        public bool ChangeListingStatus(int listingId, ListingStatus targetStatus, bool requireConfirmation)
-        {
-            if (_listingStore == null)
-            {
-                return false;
-            }
-
-            if (requireConfirmation && targetStatus == ListingStatus.Sold)
-            {
-                DialogResult result = MessageBox.Show(
-                    "Bu ilanı satıldı olarak işaretlemek istediğinizden emin misiniz?",
-                    "Gaziden",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Question,
-                    MessageBoxDefaultButton.Button2);
-
-                if (result != DialogResult.Yes)
-                {
-                    return false;
-                }
-            }
-
-            string errorMessage;
-            bool ok = _listingStore.ChangeStatus(listingId, _listingStore.CurrentUserId, targetStatus, out errorMessage);
-            if (!ok)
-            {
-                MessageBox.Show(
-                    errorMessage ?? "İlan durumu güncellenemedi.",
-                    "Gaziden",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning);
-                return false;
-            }
-
-            RefreshData();
-            return true;
-        }
-
-        public bool DeleteListing(int listingId, bool requireConfirmation)
-        {
-            if (_listingStore == null)
-            {
-                return false;
-            }
-
-            if (requireConfirmation)
-            {
-                DialogResult result = MessageBox.Show(
-                    "Bu ilanı silmek istediğinizden emin misiniz? Bu işlem geri alınamaz.",
-                    "Gaziden",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning,
-                    MessageBoxDefaultButton.Button2);
-
-                if (result != DialogResult.Yes)
-                {
-                    return false;
-                }
-            }
-
-            string errorMessage;
-            bool ok = _listingStore.Delete(listingId, _listingStore.CurrentUserId, out errorMessage);
-            if (!ok)
-            {
-                MessageBox.Show(
-                    errorMessage ?? "İlan silinemedi.",
-                    "Gaziden",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning);
-                return false;
-            }
-
-            RefreshData();
-            return true;
         }
 
         private void RaiseViewListing(int listingId)

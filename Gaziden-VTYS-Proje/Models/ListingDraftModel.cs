@@ -24,7 +24,7 @@ namespace Gaziden_VTYS_Proje.Models
         public Image DisplayImage { get; set; }
 
         /// <summary>
-        /// Mevcut ilana (InMemoryListingStore'a) ait görsel referansıdır; taslak tarafından dispose edilmez.
+        /// Mevcut ilana ait harici görsel referansıdır; taslak tarafından dispose edilmez.
         /// </summary>
         public Image ExistingImageRef { get; set; }
 

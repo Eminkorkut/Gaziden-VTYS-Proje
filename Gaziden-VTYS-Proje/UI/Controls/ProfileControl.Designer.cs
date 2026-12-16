@@ -191,7 +191,8 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             this.lblHeaderBadge.Padding = new System.Windows.Forms.Padding(10, 4, 10, 4);
             this.lblHeaderBadge.Size = new System.Drawing.Size(180, 23);
             this.lblHeaderBadge.TabIndex = 2;
-            this.lblHeaderBadge.Text = "Önizleme Hesabı (Doğrulanmamış)";
+            this.lblHeaderBadge.Text = "";
+            this.lblHeaderBadge.Visible = false;
             // 
             // pnlStatistics
             // 
@@ -544,7 +545,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             this.lblAccountStatus.Name = "lblAccountStatus";
             this.lblAccountStatus.Size = new System.Drawing.Size(264, 20);
             this.lblAccountStatus.TabIndex = 6;
-            this.lblAccountStatus.Text = "Hesap Durumu: Önizleme Hesabı";
+            this.lblAccountStatus.Text = "Hesap Durumu: Aktif";
             // 
             // tlpRightPanels
             // 

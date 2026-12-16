@@ -254,7 +254,8 @@ namespace Gaziden_VTYS_Proje
             this.lblPreviewMode.Height = 30;
             this.lblPreviewMode.Margin = new System.Windows.Forms.Padding(0, 10, 0, 8);
             this.lblPreviewMode.Name = "lblPreviewMode";
-            this.lblPreviewMode.Text = "ÖNİZLEME MODU (DEBUG)";
+            this.lblPreviewMode.Text = "";
+            this.lblPreviewMode.Visible = false;
             this.lblPreviewMode.TextAlign = System.Drawing.ContentAlignment.MiddleCenter;
 
             // btnLogout
@@ -305,7 +306,7 @@ namespace Gaziden_VTYS_Proje
             this.MinimumSize = new System.Drawing.Size(1100, 700);
             this.Name = "AdminForm";
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
-            this.Text = "Gaziden - Yönetim Paneli (Önizleme Modu)";
+            this.Text = "Gaziden - Yönetim Paneli";
 
             this.pnlHeader.ResumeLayout(false);
             this.pnlHeaderLeft.ResumeLayout(false);

@@ -5,7 +5,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.Security;
 using Gaziden_VTYS_Proje.Services;
@@ -44,8 +43,6 @@ namespace Gaziden_VTYS_Proje
         }
 
         private readonly int _editingListingId;
-        private readonly SessionContext _actingSession;
-        private readonly InMemoryUserStore _adminUserStore;
         private readonly AdminListingService _adminListingService;
         private readonly bool _isAdminPostgresMode;
         private ListingStatus _editingStatus = ListingStatus.Active;
@@ -65,16 +62,11 @@ namespace Gaziden_VTYS_Proje
         }
 
         public EditListingForm()
-            : base(null)
+            : base()
         {
             EditorMode = ListingEditorMode.Edit;
             InitializeEditComponents();
             ApplyEditModeChrome();
-        }
-
-        public EditListingForm(InMemoryListingStore listingStore, int listingId)
-            : this(listingStore, null, null, listingId)
-        {
         }
 
         public EditListingForm(
@@ -394,23 +386,6 @@ namespace Gaziden_VTYS_Proje
             GoToStep(0);
         }
 
-        public EditListingForm(InMemoryListingStore listingStore, InMemoryUserStore userStore, SessionContext actingSession, int listingId)
-            : base(listingStore, userStore)
-        {
-            EditorMode = ListingEditorMode.Edit;
-            _editingListingId = listingId;
-            _adminUserStore = userStore;
-            _actingSession = actingSession;
-
-            InitializeEditComponents();
-            ApplyEditModeChrome();
-
-            if (listingStore != null && listingId > 0)
-            {
-                _loadedSuccessfully = LoadExistingListing(listingId);
-            }
-        }
-
         private void ApplyEditModeChrome()
         {
             // Üst panelde İlanlarıma Dön, İlanı Düzenle, İlan No ve Durum bilgilerini konumlandır
@@ -462,152 +437,6 @@ namespace Gaziden_VTYS_Proje
             {
                 RefreshChangeSummaryUI();
             }
-        }
-
-        private bool LoadExistingListing(int listingId)
-        {
-            string errorMessage;
-            bool canEdit = (_actingSession != null && _actingSession.IsAdmin)
-                ? _listingStore.CanEditByAdmin(listingId, _actingSession, _adminUserStore, out errorMessage)
-                : _listingStore.CanEdit(listingId, _listingStore.CurrentUserId, out errorMessage);
-
-            if (!canEdit)
-            {
-                ShowValidation(errorMessage ?? "İlan düzenlenemez.");
-                return false;
-            }
-
-            ListingDetailModel detail = _listingStore.GetDetailById(listingId);
-            if (detail == null || detail.Preview == null)
-            {
-                ShowValidation("Düzenlenecek ilan bulunamadı.");
-                return false;
-            }
-
-            ListingPreviewModel preview = detail.Preview;
-            _editingStatus = preview.Status;
-
-            Text = string.Format(TrCulture, "Gaziden - İlanı Düzenle (#{0})", preview.Id);
-            lblListingId.Text = string.Format(TrCulture, "İlan No: #{0}", preview.Id);
-            lblListingStatus.Text = preview.Status.ToTurkishText();
-            lblListingStatus.ForeColor = preview.Status == ListingStatus.Active ? AppTheme.Success : AppTheme.TextSecondary;
-
-            _isInitializing = true;
-            try
-            {
-                // Adım 1 - Araç bilgileri (bağımlı Marka -> Model sırasıyla; pasif mevcut kayıt korunur)
-                SelectOrAddComboValue(cmbBrand, preview.Brand);
-                PopulateComboWithPrompt(cmbModel, GetAvailableModelNames(preview.Brand));
-                SelectOrAddComboValue(cmbModel, preview.Model);
-                txtTrimLevel.Text = detail.TrimLevel ?? string.Empty;
-
-                if (preview.ModelYear < nudModelYear.Minimum)
-                {
-                    nudModelYear.Minimum = preview.ModelYear;
-                }
-                if (preview.ModelYear > nudModelYear.Maximum)
-                {
-                    nudModelYear.Maximum = preview.ModelYear;
-                }
-                nudModelYear.Value = preview.ModelYear;
-
-                nudMileage.Value = Math.Max(nudMileage.Minimum, Math.Min(nudMileage.Maximum, preview.Mileage));
-                SelectOrAddComboValue(cmbBodyType, detail.BodyType);
-                SelectOrAddComboValue(cmbColor, detail.Color);
-                SelectOrAddComboValue(cmbVehicleCondition, detail.VehicleCondition);
-
-                // Adım 2 - Teknik özellikler
-                SelectOrAddComboValue(cmbFuelType, preview.FuelType);
-                SelectOrAddComboValue(cmbTransmission, preview.Transmission);
-
-                bool isElectric = string.Equals(preview.FuelType, "Elektrik", StringComparison.OrdinalIgnoreCase);
-                nudEngineDisplacement.Enabled = !isElectric;
-                nudEngineDisplacement.Value = (!isElectric && detail.EngineDisplacementCc.HasValue)
-                    ? Math.Max(nudEngineDisplacement.Minimum, Math.Min(nudEngineDisplacement.Maximum, detail.EngineDisplacementCc.Value))
-                    : 0;
-
-                nudEnginePower.Value = detail.EnginePowerHp.HasValue
-                    ? Math.Max(nudEnginePower.Minimum, Math.Min(nudEnginePower.Maximum, detail.EnginePowerHp.Value))
-                    : 0;
-
-                SelectOrAddComboValue(cmbDriveType, string.IsNullOrWhiteSpace(detail.DriveType) ? "Belirtilmemiş" : detail.DriveType);
-                SelectOrAddComboValue(cmbHeavyDamage, FormatNullableBoolOption(detail.HasHeavyDamageRecord));
-                SelectOrAddComboValue(cmbExchange, FormatNullableBoolOption(detail.IsExchangeAvailable));
-                SelectOrAddComboValue(cmbWarranty, FormatNullableBoolOption(detail.HasWarranty));
-
-                // Adım 3 - İlan bilgileri (bağımlı Şehir -> İlçe sırasıyla)
-                txtListingTitle.Text = preview.Title ?? string.Empty;
-                txtDescription.Text = detail.Description ?? string.Empty;
-                nudPrice.Value = Math.Max(nudPrice.Minimum, Math.Min(nudPrice.Maximum, preview.Price));
-
-                SelectOrAddComboValue(cmbCity, preview.City);
-                PopulateComboWithPrompt(cmbDistrict, MockVehicleCatalog.GetDistrictsByCity(preview.City));
-                SelectOrAddComboValue(cmbDistrict, detail.District);
-
-                // Adım 4 - Mevcut fotoğrafları taslağa bağımsız kopya olarak yükle
-                _draft.DisposeAllPhotos();
-                if (detail.GalleryImages != null)
-                {
-                    for (int i = 0; i < detail.GalleryImages.Count; i++)
-                    {
-                        ListingGalleryImageModel img = detail.GalleryImages[i];
-                        Bitmap thumb = CreateExistingPhotoThumbnail(img, preview.Brand, preview.Model, preview.Id);
-
-                        _draft.Photos.Add(new ListingDraftPhotoItem
-                        {
-                            IsExisting = true,
-                            PerspectiveKey = img.PerspectiveKey,
-                            FileName = string.IsNullOrWhiteSpace(img.Caption) ? "Görsel " + (i + 1).ToString(TrCulture) : img.Caption,
-                            SourcePath = "existing://" + i.ToString(TrCulture) + "/" + (img.PerspectiveKey ?? "local") + "/" + (img.Caption ?? string.Empty),
-                            ExistingImageRef = img.LocalImage,
-                            ThumbnailImage = thumb,
-                            IsCover = i == 0
-                        });
-                    }
-                }
-
-                UpdateCharacterCounters();
-                RefreshPhotoGalleryUI();
-                SyncDraftFromInputs();
-
-                for (int s = 0; s < 4; s++)
-                {
-                    _completedSteps[s] = true;
-                }
-
-                _originalSnapshot = CaptureSnapshot();
-                _isDirty = false;
-            }
-            finally
-            {
-                _isInitializing = false;
-            }
-
-            GoToStep(0);
-            return true;
-        }
-
-        private static Bitmap CreateExistingPhotoThumbnail(ListingGalleryImageModel img, string brand, string model, int seed)
-        {
-            if (img.LocalImage != null)
-            {
-                return CreateResizedBitmap(img.LocalImage, MaxThumbWidth, MaxThumbHeight);
-            }
-
-            Bitmap bmp = new Bitmap(MaxThumbWidth, MaxThumbHeight);
-            using (Graphics g = Graphics.FromImage(bmp))
-            {
-                BrandVisualHelper.DrawGalleryVehiclePerspective(
-                    g,
-                    bmp.Size,
-                    brand,
-                    model,
-                    img.PerspectiveKey,
-                    img.Caption,
-                    seed,
-                    isThumbnail: true);
-            }
-            return bmp;
         }
 
         private static void SelectOrAddComboValue(ComboBox combo, string value)
@@ -879,95 +708,9 @@ namespace Gaziden_VTYS_Proje
             return "Kaydedilmemiş değişiklikleriniz bulunuyor. Düzenleme ekranından ayrılmak istediğinizden emin misiniz?";
         }
 
-        public bool SaveChanges(bool showConfirmationDialog = true)
-        {
-            if (_isSaved)
-            {
-                return false;
-            }
-
-            SyncDraftFromInputs();
-            if (!ValidateAllSteps())
-            {
-                return false;
-            }
-
-            if (_listingStore == null)
-            {
-                ShowValidation("Ortak ilan deposu bulunamadı.");
-                return false;
-            }
-
-            List<string> changes = ComputeChanges();
-            if (changes.Count == 0)
-            {
-                lblValidation.ForeColor = AppTheme.Dark;
-                lblValidation.Text = "Herhangi bir değişiklik yapılmadı.";
-                if (showConfirmationDialog)
-                {
-                    MessageBox.Show(
-                        "İlan üzerinde herhangi bir değişiklik yapılmadı.",
-                        "Gaziden",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Information);
-                }
-                return false;
-            }
-
-            btnSaveChanges.Enabled = false;
-            string errorMessage;
-            bool updated;
-            if (_actingSession != null && _actingSession.IsAdmin)
-            {
-                updated = _listingStore.UpdateListingByAdmin(
-                    _editingListingId,
-                    _actingSession,
-                    _adminUserStore,
-                    _draft,
-                    out errorMessage);
-            }
-            else
-            {
-                updated = _listingStore.UpdateListing(
-                    _editingListingId,
-                    _listingStore.CurrentUserId,
-                    _draft,
-                    out errorMessage);
-            }
-
-            if (!updated)
-            {
-                btnSaveChanges.Enabled = true;
-                ShowValidation(errorMessage ?? "İlan güncellenemedi.");
-                return false;
-            }
-
-            _isSaved = true;
-            _isPublished = true;
-
-            if (showConfirmationDialog)
-            {
-                MessageBox.Show(
-                    "İlan değişiklikleri mevcut önizleme oturumunda kaydedildi. Kalıcı veri tabanı kaydı henüz etkin değildir.",
-                    "Gaziden - İlan Düzenleme",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Information);
-            }
-
-            DialogResult = DialogResult.OK;
-            Close();
-            return true;
-        }
-
         private async void BtnSaveChanges_Click(object sender, EventArgs e)
         {
-            if (_isPostgresMode)
-            {
-                await SaveChangesPostgresAsync(showConfirmationDialog: true);
-                return;
-            }
-
-            SaveChanges(showConfirmationDialog: true);
+            await SaveChangesPostgresAsync(showConfirmationDialog: true);
         }
 
         private async Task<bool> SaveChangesPostgresAsync(bool showConfirmationDialog)

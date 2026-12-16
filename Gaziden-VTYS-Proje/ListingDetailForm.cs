@@ -6,7 +6,6 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.Security;
 using Gaziden_VTYS_Proje.Services;
@@ -21,14 +20,11 @@ namespace Gaziden_VTYS_Proje
         private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
 
         private ListingDetailModel _detail;
-        private InMemoryFavoriteStore _favoriteStore;
-        private InMemoryUserStore _userStore;
         private SessionContext _viewerSession;
         private ListingService _listingService;
         private FavoriteService _favoriteService;
         private AdminListingService _adminListingService;
         private SessionManager _sessionManager;
-        private bool _isPostgresMode;
         private bool _isOwnerDetailAccess;
         private bool _isAdminPostgresMode;
         private int _postgresListingId;
@@ -82,44 +78,6 @@ namespace Gaziden_VTYS_Proje
             flpHeaderMeta.Controls.Add(_lblListingStatus);
         }
 
-        public ListingDetailForm(ListingDetailModel detail)
-            : this(detail, null, 0, null)
-        {
-        }
-
-        public ListingDetailForm(ListingDetailModel detail, InMemoryFavoriteStore favoriteStore, int currentUserId)
-            : this(detail, favoriteStore, currentUserId, null)
-        {
-        }
-
-        public ListingDetailForm(
-            ListingDetailModel detail,
-            InMemoryFavoriteStore favoriteStore,
-            int currentUserId,
-            InMemoryUserStore userStore)
-            : this(detail, favoriteStore, currentUserId, userStore, null)
-        {
-        }
-
-        public ListingDetailForm(
-            ListingDetailModel detail,
-            InMemoryFavoriteStore favoriteStore,
-            int currentUserId,
-            InMemoryUserStore userStore,
-            SessionContext viewerSession)
-            : this()
-        {
-            _favoriteStore = favoriteStore;
-            _currentUserId = currentUserId;
-            _userStore = userStore;
-            _viewerSession = viewerSession;
-
-            if (detail != null)
-            {
-                BindDetail(detail);
-            }
-        }
-
         public ListingDetailForm(
             ListingService listingService,
             SessionManager sessionManager,
@@ -158,7 +116,6 @@ namespace Gaziden_VTYS_Proje
             _listingService = listingService;
             _favoriteService = favoriteService;
             _sessionManager = sessionManager;
-            _isPostgresMode = true;
             _isOwnerDetailAccess = ownerAccess;
             _postgresListingId = listingId;
             _ownsGalleryImages = true;
@@ -188,7 +145,6 @@ namespace Gaziden_VTYS_Proje
 
             _adminListingService = adminListingService;
             _sessionManager = sessionManager;
-            _isPostgresMode = true;
             _isAdminPostgresMode = true;
             _postgresListingId = listingId;
             _ownsGalleryImages = true;
@@ -202,7 +158,7 @@ namespace Gaziden_VTYS_Proje
 
         private async void ListingDetailForm_Shown(object sender, EventArgs e)
         {
-            if (!_isPostgresMode || IsInDesignMode())
+            if (IsInDesignMode() || (_listingService == null && _adminListingService == null))
             {
                 return;
             }
@@ -637,16 +593,9 @@ namespace Gaziden_VTYS_Proje
 
             if (isAdminReview)
             {
-                string sellerStatus;
-                if (_isAdminPostgresMode && _detail != null)
-                {
-                    sellerStatus = _detail.SellerStatus.ToTurkishText();
-                }
-                else
-                {
-                    UserPreviewModel seller = ResolveLiveSellerProfile();
-                    sellerStatus = seller != null ? seller.Status.ToTurkishText() : "Bilinmiyor";
-                }
+                string sellerStatus = _detail != null
+                    ? _detail.SellerStatus.ToTurkishText()
+                    : "Bilinmiyor";
 
                 _lblListingStatus.Text = string.Format(
                     TrCulture,
@@ -734,29 +683,15 @@ namespace Gaziden_VTYS_Proje
             }
         }
 
-        private UserPreviewModel ResolveLiveSellerProfile()
-        {
-            if (_userStore == null || _detail == null || _detail.Preview == null)
-            {
-                return null;
-            }
-
-            return _userStore.GetById(_detail.Preview.OwnerId);
-        }
-
         private void PopulateSellerSection()
         {
-            UserPreviewModel liveSeller = ResolveLiveSellerProfile();
-            string sellerName = liveSeller != null ? liveSeller.FullName : _detail.SellerName;
-            DateTime? membershipDate = liveSeller != null ? (DateTime?)liveSeller.CreatedAt : _detail.SellerMembershipDate;
-
-            lblSellerName.Text = FormatText(sellerName);
+            lblSellerName.Text = FormatText(_detail.SellerName);
             lblSellerType.Text = string.IsNullOrWhiteSpace(_detail.SellerType)
                 ? "Bireysel Satıcı"
                 : _detail.SellerType;
 
-            lblMembershipDate.Text = membershipDate.HasValue
-                ? string.Format(TrCulture, "Üyelik Tarihi: {0}", membershipDate.Value.ToString("dd.MM.yyyy", TrCulture))
+            lblMembershipDate.Text = _detail.SellerMembershipDate.HasValue
+                ? string.Format(TrCulture, "Üyelik Tarihi: {0}", _detail.SellerMembershipDate.Value.ToString("dd.MM.yyyy", TrCulture))
                 : "Üyelik Tarihi: " + UnspecifiedText;
 
             UpdatePhoneDisplay();
@@ -785,8 +720,7 @@ namespace Gaziden_VTYS_Proje
                 return;
             }
 
-            UserPreviewModel liveSeller = ResolveLiveSellerProfile();
-            bool isSellerActive = liveSeller == null || liveSeller.Status == UserStatus.Active;
+            bool isSellerActive = _detail == null || _detail.SellerStatus == UserStatus.Active;
             if (!isAdminReview && !isSellerActive && !isOwnerViewing)
             {
                 btnShowPhone.Visible = false;
@@ -800,8 +734,7 @@ namespace Gaziden_VTYS_Proje
 
             if (_isPhoneVisible)
             {
-                string phone = liveSeller != null ? liveSeller.Phone : (_detail != null ? _detail.SellerPhone : null);
-                lblSellerPhone.Text = FormatText(phone);
+                lblSellerPhone.Text = FormatText(_detail != null ? _detail.SellerPhone : null);
                 btnShowPhone.Text = "Telefonu Gizle";
             }
             else
@@ -1079,34 +1012,12 @@ namespace Gaziden_VTYS_Proje
                 return;
             }
 
-            if (_isPostgresMode)
-            {
-                await TogglePostgresFavoriteAsync();
-                return;
-            }
-
-            if (_favoriteStore != null && _currentUserId > 0)
-            {
-                bool isNowFav;
-                _favoriteStore.ToggleFavorite(_currentUserId, _detail.Preview.Id, out isNowFav);
-            }
-            else
-            {
-                _detail.Preview.IsFavorite = !_detail.Preview.IsFavorite;
-            }
-
-            UpdateFavoriteButtonState();
-
-            EventHandler<int> handler = FavoriteStateChanged;
-            if (handler != null)
-            {
-                handler(this, _detail.Preview.Id);
-            }
+            await TogglePostgresFavoriteAsync();
         }
 
         private async Task TogglePostgresFavoriteAsync()
         {
-            if (!_isPostgresMode || _favoriteService == null || _detail == null || _detail.Preview == null || _isFavoriteMutationBusy)
+            if (_favoriteService == null || _detail == null || _detail.Preview == null || _isFavoriteMutationBusy)
             {
                 return;
             }

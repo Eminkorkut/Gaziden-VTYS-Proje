@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 namespace Gaziden_VTYS_Proje.Helpers
 {
     /// <summary>
-    /// RegisterForm, ProfileControl ve InMemoryUserStore için ortak istemci tarafı kullanıcı doğrulama kurallarıdır.
+    /// RegisterForm, ProfileControl ve yönetim formları için ortak istemci tarafı kullanıcı doğrulama kurallarıdır.
     /// </summary>
     public static class UserValidationHelper
     {

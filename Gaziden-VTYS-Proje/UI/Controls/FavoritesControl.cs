@@ -7,7 +7,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.Security;
 using Gaziden_VTYS_Proje.Services;
@@ -31,12 +30,8 @@ namespace Gaziden_VTYS_Proje.UI.Controls
         private readonly List<Image> _ownedCardImages = new List<Image>();
         private readonly HashSet<int> _inFlightFavoriteIds = new HashSet<int>();
 
-        private InMemoryListingStore _listingStore;
-        private InMemoryFavoriteStore _favoriteStore;
-        private InMemoryUserStore _userStore;
         private FavoriteService _favoriteService;
         private SessionManager _sessionManager;
-        private bool _isPostgresMode;
         private long _requestSequence;
         private CancellationTokenSource _loadCts;
         private CancellationTokenSource _mutationCts;
@@ -112,13 +107,9 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 return;
             }
 
-            if (_isPostgresMode)
+            if (_favoriteService != null)
             {
                 TriggerPostgresRefresh();
-            }
-            else if (_listingStore != null && _favoriteStore != null)
-            {
-                RefreshData();
             }
         }
 
@@ -141,10 +132,6 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
             _favoriteService = favoriteService;
             _sessionManager = sessionManager;
-            _isPostgresMode = true;
-            _listingStore = null;
-            _favoriteStore = null;
-            _userStore = null;
         }
 
         public void CancelPendingOperations()
@@ -155,7 +142,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         public async Task RefreshPostgresAsync()
         {
-            if (!_isPostgresMode || IsDisposed)
+            if (_favoriteService == null || IsDisposed)
             {
                 return;
             }
@@ -252,26 +239,6 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             await RefreshPostgresAsync();
         }
 
-        public void SetStores(InMemoryListingStore listingStore, InMemoryFavoriteStore favoriteStore)
-        {
-            _listingStore = listingStore;
-            _favoriteStore = favoriteStore;
-            _isPostgresMode = false;
-            if (!IsInDesignMode() && _listingStore != null && _favoriteStore != null)
-            {
-                RefreshData();
-            }
-        }
-
-        public void SetUserStore(InMemoryUserStore userStore)
-        {
-            _userStore = userStore;
-            if (!IsInDesignMode() && !_isPostgresMode && _listingStore != null && _favoriteStore != null)
-            {
-                RefreshData();
-            }
-        }
-
         private void PopulateSortOptions()
         {
             _isInitializing = true;
@@ -294,46 +261,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         public void RefreshData()
         {
-            if (_isPostgresMode)
-            {
-                ApplyFiltersAndRender(_postgresFavorites);
-                return;
-            }
-
-            if (_listingStore == null || _favoriteStore == null)
-            {
-                return;
-            }
-
-            IReadOnlyList<FavoriteListingModel> userFavorites = _favoriteStore.GetFavoritesByUserId(_listingStore.CurrentUserId);
-            List<FavoriteViewItem> items = new List<FavoriteViewItem>();
-
-            foreach (FavoriteListingModel fav in userFavorites)
-            {
-                ListingPreviewModel listing = _listingStore.GetById(fav.ListingId);
-                if (listing != null)
-                {
-                    bool isVisible = _listingStore.IsListingVisible(listing, _userStore);
-                    listing.IsPubliclyVisible = isVisible;
-                    FavoriteDisplayCategory category = FavoriteDisplayClassifier.Classify(listing.Status, isVisible);
-
-                    items.Add(new FavoriteViewItem
-                    {
-                        Listing = listing,
-                        AddedAt = fav.AddedAt,
-                        DisplayCategory = category,
-                        CanOpenDetail = category == FavoriteDisplayCategory.Active
-                    });
-                }
-            }
-
-            int totalCount = items.Count;
-            int activeCount = items.Count(x => x.DisplayCategory == FavoriteDisplayCategory.Active);
-            int soldCount = items.Count(x => x.DisplayCategory == FavoriteDisplayCategory.Sold);
-            int unavailableCount = items.Count(x => x.DisplayCategory == FavoriteDisplayCategory.Unavailable);
-
-            UpdateCountersAndTabs(totalCount, activeCount, unavailableCount, soldCount);
-            ApplyFiltersAndRender(items);
+            ApplyFiltersAndRender(_postgresFavorites);
         }
 
         private void UpdateCountersAndTabs(int totalCount, int activeCount, int unavailableCount, int soldCount)
@@ -637,19 +565,16 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private void Card_ListingClicked(object sender, int listingId)
         {
-            if (_isPostgresMode)
+            FavoriteViewItem item = _postgresFavorites.FirstOrDefault(x => x.Listing != null && x.Listing.Id == listingId);
+            if (item == null || !item.CanOpenDetail)
             {
-                FavoriteViewItem item = _postgresFavorites.FirstOrDefault(x => x.Listing != null && x.Listing.Id == listingId);
-                if (item == null || !item.CanOpenDetail)
-                {
-                    MessageBox.Show(
-                        this,
-                        "Bu ilan şu anda yayında olmadığı için detayları görüntülenemiyor. Dilerseniz favorilerinizden kaldırabilirsiniz.",
-                        "Gaziden",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Information);
-                    return;
-                }
+                MessageBox.Show(
+                    this,
+                    "Bu ilan şu anda yayında olmadığı için detayları görüntülenemiyor. Dilerseniz favorilerinizden kaldırabilirsiniz.",
+                    "Gaziden",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+                return;
             }
 
             EventHandler<int> handler = ListingSelected;
@@ -661,21 +586,12 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private async void Card_FavoriteToggled(object sender, int listingId)
         {
-            if (_isPostgresMode)
-            {
-                await RemovePostgresFavoriteAsync(sender as ListingCardControl, listingId);
-                return;
-            }
-
-            if (_favoriteStore != null && _listingStore != null)
-            {
-                _favoriteStore.RemoveFavorite(_listingStore.CurrentUserId, listingId);
-            }
+            await RemovePostgresFavoriteAsync(sender as ListingCardControl, listingId);
         }
 
         private async Task RemovePostgresFavoriteAsync(ListingCardControl card, int listingId)
         {
-            if (!_isPostgresMode || _favoriteService == null || listingId <= 0 || _inFlightFavoriteIds.Contains(listingId))
+            if (_favoriteService == null || listingId <= 0 || _inFlightFavoriteIds.Contains(listingId))
             {
                 return;
             }

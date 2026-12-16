@@ -8,7 +8,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Helpers;
 using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.Security;
@@ -21,13 +20,9 @@ namespace Gaziden_VTYS_Proje.UI.Controls
     {
         private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
 
-        private InMemoryUserStore _userStore;
-        private InMemoryListingStore _listingStore;
-        private InMemoryFavoriteStore _favoriteStore;
         private ProfileService _profileService;
         private SessionManager _sessionManager;
         private UserProfileModel _postgresProfile;
-        private bool _isPostgresMode;
         private bool _isEditMode;
         private bool _isLoading;
         private bool _isSavingProfile;
@@ -172,13 +167,9 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 return;
             }
 
-            if (_isPostgresMode)
+            if (_profileService != null)
             {
                 TriggerPostgresRefresh();
-            }
-            else if (_userStore != null)
-            {
-                RefreshData();
             }
         }
 
@@ -201,12 +192,6 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
             _profileService = profileService;
             _sessionManager = sessionManager;
-            _isPostgresMode = true;
-            _userStore = null;
-            _listingStore = null;
-            _favoriteStore = null;
-
-            // Gerçek PostgreSQL oturumunda önizleme rozetini gösterme
             lblHeaderBadge.Visible = false;
         }
 
@@ -218,7 +203,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         public async Task RefreshPostgresAsync()
         {
-            if (!_isPostgresMode || _profileService == null || IsDisposed)
+            if (_profileService == null || IsDisposed)
             {
                 return;
             }
@@ -336,103 +321,14 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             }
         }
 
-        public void SetStores(
-            InMemoryUserStore userStore,
-            InMemoryListingStore listingStore,
-            InMemoryFavoriteStore favoriteStore)
-        {
-            _userStore = userStore;
-            _listingStore = listingStore;
-            _favoriteStore = favoriteStore;
-            _isPostgresMode = false;
-            lblHeaderBadge.Visible = true;
-
-            if (!IsInDesignMode() && _userStore != null)
-            {
-                RefreshData();
-            }
-        }
-
         public void RefreshData()
         {
-            if (_isPostgresMode)
-            {
-                TriggerPostgresRefresh();
-                return;
-            }
-
-            if (_userStore == null)
-            {
-                return;
-            }
-
-            UserPreviewModel user = _userStore.GetCurrentUser();
-            if (user != null)
-            {
-                BindUserProfile(user);
-            }
-
-            RefreshStatistics();
+            TriggerPostgresRefresh();
         }
 
         public void RefreshStatistics()
         {
-            if (_isPostgresMode)
-            {
-                TriggerPostgresRefresh();
-                return;
-            }
-
-            if (_listingStore == null || _favoriteStore == null)
-            {
-                return;
-            }
-
-            int userId = _userStore != null ? _userStore.CurrentUserId : _listingStore.CurrentUserId;
-            IReadOnlyList<ListingPreviewModel> ownerListings = _listingStore.GetByOwnerId(userId);
-            int total = ownerListings.Count;
-            int active = ownerListings.Count(x => x.Status == ListingStatus.Active);
-            int sold = ownerListings.Count(x => x.Status == ListingStatus.Sold);
-            int favorites = _favoriteStore.GetFavoritesByUserId(userId).Count;
-
-            lblTotalListings.Text = total.ToString(TrCulture);
-            lblActiveListings.Text = active.ToString(TrCulture);
-            lblSoldListings.Text = sold.ToString(TrCulture);
-            lblFavoriteCount.Text = favorites.ToString(TrCulture);
-        }
-
-        private void BindUserProfile(UserPreviewModel user)
-        {
-            lblFullName.Text = user.FullName;
-            lblEmailSummary.Text = user.Email;
-            lblRole.Text = "Kullanıcı Tipi: " + user.Role.ToTurkishText();
-            lblMembershipDate.Text = string.Format(TrCulture, "Üyelik Tarihi: {0}", user.CreatedAt.ToString("dd.MM.yyyy", TrCulture));
-            lblAccountStatus.Text = "Hesap Durumu: " + (string.IsNullOrWhiteSpace(user.AccountStatusText) ? "Önizleme Hesabı" : user.AccountStatusText);
-            picAvatar.Invalidate();
-
-            if (!_isEditMode)
-            {
-                LoadFieldsFromUser(user);
-            }
-        }
-
-        private void LoadFieldsFromUser(UserPreviewModel user)
-        {
-            _isLoading = true;
-            try
-            {
-                txtUserId.Text = "#" + user.Id.ToString(TrCulture);
-                txtRoleReadOnly.Text = user.Role.ToTurkishText();
-                txtFirstName.Text = user.FirstName ?? string.Empty;
-                txtLastName.Text = user.LastName ?? string.Empty;
-                txtEmail.Text = user.Email ?? string.Empty;
-                txtPhone.Text = user.Phone ?? string.Empty;
-                txtMembershipReadOnly.Text = user.CreatedAt.ToString("dd.MM.yyyy", TrCulture);
-            }
-            finally
-            {
-                _isLoading = false;
-            }
+            TriggerPostgresRefresh();
         }
 
         public void SetEditMode(bool enable)
@@ -467,46 +363,15 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         public bool HasUnsavedProfileChanges()
         {
-            if (!_isEditMode)
+            if (!_isEditMode || _postgresProfile == null)
             {
                 return false;
             }
 
-            string origFirst;
-            string origLast;
-            string origEmail;
-            string origPhone;
-
-            if (_isPostgresMode)
-            {
-                if (_postgresProfile == null)
-                {
-                    return false;
-                }
-
-                origFirst = _postgresProfile.FirstName ?? string.Empty;
-                origLast = _postgresProfile.LastName ?? string.Empty;
-                origEmail = _postgresProfile.Email ?? string.Empty;
-                origPhone = _postgresProfile.Phone ?? string.Empty;
-            }
-            else
-            {
-                if (_userStore == null)
-                {
-                    return false;
-                }
-
-                UserPreviewModel user = _userStore.GetCurrentUser();
-                if (user == null)
-                {
-                    return false;
-                }
-
-                origFirst = user.FirstName ?? string.Empty;
-                origLast = user.LastName ?? string.Empty;
-                origEmail = user.Email ?? string.Empty;
-                origPhone = user.Phone ?? string.Empty;
-            }
+            string origFirst = _postgresProfile.FirstName ?? string.Empty;
+            string origLast = _postgresProfile.LastName ?? string.Empty;
+            string origEmail = _postgresProfile.Email ?? string.Empty;
+            string origPhone = _postgresProfile.Phone ?? string.Empty;
 
             string currentFirst = (txtFirstName.Text ?? string.Empty).Trim();
             string currentLast = (txtLastName.Text ?? string.Empty).Trim();
@@ -525,20 +390,9 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         public void DiscardUnsavedChanges()
         {
-            if (_isPostgresMode)
+            if (_postgresProfile != null)
             {
-                if (_postgresProfile != null)
-                {
-                    LoadFieldsFromPostgresProfile(_postgresProfile);
-                }
-            }
-            else if (_userStore != null)
-            {
-                UserPreviewModel user = _userStore.GetCurrentUser();
-                if (user != null)
-                {
-                    LoadFieldsFromUser(user);
-                }
+                LoadFieldsFromPostgresProfile(_postgresProfile);
             }
 
             lblProfileValidation.Text = string.Empty;
@@ -574,59 +428,9 @@ namespace Gaziden_VTYS_Proje.UI.Controls
             }
         }
 
-        public bool SaveProfileChanges()
-        {
-            if (_isPostgresMode)
-            {
-                TriggerSavePostgresProfile();
-                return true;
-            }
-
-            if (_userStore == null)
-            {
-                return false;
-            }
-
-            lblProfileValidation.Text = string.Empty;
-
-            if (!HasUnsavedProfileChanges())
-            {
-                lblProfileValidation.ForeColor = AppTheme.Dark;
-                lblProfileValidation.Text = "Herhangi bir değişiklik yapılmadı.";
-                return false;
-            }
-
-            string errorMessage;
-            bool updated = _userStore.UpdateProfile(
-                _userStore.CurrentUserId,
-                txtFirstName.Text,
-                txtLastName.Text,
-                txtEmail.Text,
-                txtPhone.Text,
-                out errorMessage);
-
-            if (!updated)
-            {
-                lblProfileValidation.ForeColor = AppTheme.Error;
-                lblProfileValidation.Text = errorMessage ?? "Profil bilgileri güncellenemedi.";
-                return false;
-            }
-
-            SetEditMode(false);
-            RefreshData();
-            lblProfileValidation.ForeColor = AppTheme.Success;
-            lblProfileValidation.Text = "Profil bilgileri mevcut önizleme oturumunda güncellendi.";
-            return true;
-        }
-
-        private async void TriggerSavePostgresProfile()
-        {
-            await SavePostgresProfileAsync();
-        }
-
         private async Task SavePostgresProfileAsync()
         {
-            if (!_isPostgresMode || _profileService == null || _isSavingProfile)
+            if (_profileService == null || _isSavingProfile)
             {
                 return;
             }
@@ -767,21 +571,12 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 return false;
             }
 
-            if (_isPostgresMode)
-            {
-                return true;
-            }
-
-            // Mock önizleme modunda gerçek şifre güncelleme yapılmaz; şifre alanları temizlenir ve açık bilgilendirme gösterilir.
-            ClearPasswordFields();
-            lblSecurityValidation.ForeColor = AppTheme.Dark;
-            lblSecurityValidation.Text = "Şifre değiştirme işlemi veri tabanı ve kimlik doğrulama entegrasyonu tamamlandığında etkinleştirilecektir.";
             return true;
         }
 
         private async Task ChangePostgresPasswordAsync()
         {
-            if (!_isPostgresMode || _profileService == null || _isChangingPassword)
+            if (_profileService == null || _isChangingPassword)
             {
                 return;
             }
@@ -923,13 +718,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private async void BtnSaveProfile_Click(object sender, EventArgs e)
         {
-            if (_isPostgresMode)
-            {
-                await SavePostgresProfileAsync();
-                return;
-            }
-
-            SaveProfileChanges();
+            await SavePostgresProfileAsync();
         }
 
         private void BtnCancelEdit_Click(object sender, EventArgs e)
@@ -963,13 +752,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
 
         private async void BtnChangePassword_Click(object sender, EventArgs e)
         {
-            if (_isPostgresMode)
-            {
-                await ChangePostgresPasswordAsync();
-                return;
-            }
-
-            ValidatePasswordChangeRequest();
+            await ChangePostgresPasswordAsync();
         }
 
         private void StatTotal_Click(object sender, EventArgs e)
@@ -1021,19 +804,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls
                 g.DrawEllipse(ring, circleRect);
             }
 
-            string initials = "GK";
-            if (_isPostgresMode && _postgresProfile != null)
-            {
-                initials = _postgresProfile.Initials;
-            }
-            else if (!_isPostgresMode && _userStore != null)
-            {
-                UserPreviewModel user = _userStore.GetCurrentUser();
-                if (user != null)
-                {
-                    initials = user.Initials;
-                }
-            }
+            string initials = _postgresProfile != null ? _postgresProfile.Initials : "GK";
 
             using (Font font = new Font(AppTheme.FontFamily, 22F, FontStyle.Bold))
             using (SolidBrush fg = new SolidBrush(AppTheme.Primary))

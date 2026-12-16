@@ -14,12 +14,11 @@ namespace Gaziden_VTYS_Proje.Models
         public string LastName { get; private set; }
         public string Email { get; private set; }
         public UserRole Role { get; private set; }
-        public bool IsPreviewSession { get; private set; }
         public DateTime AuthenticatedAtUtc { get; private set; }
 
         public bool IsAuthenticated
         {
-            get { return UserId > 0 && !IsPreviewSession; }
+            get { return UserId > 0; }
         }
 
         public bool IsAdmin
@@ -32,18 +31,12 @@ namespace Gaziden_VTYS_Proje.Models
             get { return ((FirstName ?? string.Empty) + " " + (LastName ?? string.Empty)).Trim(); }
         }
 
-        public SessionContext(int userId, UserRole role, bool isPreviewSession)
-            : this(userId, string.Empty, string.Empty, string.Empty, role, isPreviewSession)
-        {
-        }
-
         public SessionContext(
             int userId,
             string firstName,
             string lastName,
             string email,
-            UserRole role,
-            bool isPreviewSession)
+            UserRole role)
         {
             if (userId <= 0)
             {
@@ -61,7 +54,6 @@ namespace Gaziden_VTYS_Proje.Models
             LastName = lastName ?? string.Empty;
             Email = email ?? string.Empty;
             Role = role;
-            IsPreviewSession = isPreviewSession;
             AuthenticatedAtUtc = DateTime.UtcNow;
         }
 
@@ -72,7 +64,6 @@ namespace Gaziden_VTYS_Proje.Models
             string lastName,
             string email,
             UserRole role,
-            bool isPreviewSession,
             DateTime authenticatedAtUtc)
         {
             SessionId = sessionId;
@@ -81,7 +72,6 @@ namespace Gaziden_VTYS_Proje.Models
             LastName = lastName ?? string.Empty;
             Email = email ?? string.Empty;
             Role = role;
-            IsPreviewSession = isPreviewSession;
             AuthenticatedAtUtc = authenticatedAtUtc;
         }
 
@@ -98,7 +88,6 @@ namespace Gaziden_VTYS_Proje.Models
                 lastName,
                 email,
                 Role,
-                IsPreviewSession,
                 AuthenticatedAtUtc);
         }
 
@@ -109,17 +98,7 @@ namespace Gaziden_VTYS_Proje.Models
             string email,
             UserRole role)
         {
-            return new SessionContext(userId, firstName, lastName, email, role, isPreviewSession: false);
-        }
-
-        public static SessionContext CreatePreviewUserSession(int userId)
-        {
-            return new SessionContext(userId, UserRole.User, true);
-        }
-
-        public static SessionContext CreatePreviewAdminSession(int adminUserId)
-        {
-            return new SessionContext(adminUserId, UserRole.Admin, true);
+            return new SessionContext(userId, firstName, lastName, email, role);
         }
     }
 }

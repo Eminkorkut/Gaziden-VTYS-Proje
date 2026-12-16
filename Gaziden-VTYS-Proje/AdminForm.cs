@@ -4,7 +4,6 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Windows.Forms;
-using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.Services;
 using Gaziden_VTYS_Proje.UI.Controls.Admin;
@@ -16,10 +15,7 @@ namespace Gaziden_VTYS_Proje
     {
         private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
 
-        private readonly bool _isPostgresMode;
         private readonly AppServiceContainer _serviceContainer;
-        private readonly PreviewAppContext _appContext;
-        private readonly bool _ownsAppContext;
         private SessionContext _sessionContext;
         private readonly Font _navFontActive = new Font(AppTheme.FontFamilySemibold, 9.75F, FontStyle.Bold);
         private readonly Font _navFontRegular = new Font(AppTheme.FontFamily, 9.75F, FontStyle.Regular);
@@ -36,16 +32,6 @@ namespace Gaziden_VTYS_Proje
         public bool ClosedByLogout { get; private set; }
         public bool ClosedBySessionInvalidation { get; private set; }
 
-        public bool IsPostgresMode
-        {
-            get { return _isPostgresMode; }
-        }
-
-        public PreviewAppContext AppContext
-        {
-            get { return _appContext; }
-        }
-
         public SessionContext Session
         {
             get { return _sessionContext; }
@@ -57,11 +43,14 @@ namespace Gaziden_VTYS_Proje
         }
 
         public AdminForm()
-            : this(null, SessionContext.CreatePreviewAdminSession(InMemoryUserStore.PreviewAdminUserId))
         {
+            InitializeComponent();
+            ApplyTheme();
+            lblPreviewMode.Visible = false;
         }
 
         public AdminForm(AppServiceContainer serviceContainer)
+            : this()
         {
             if (serviceContainer == null)
             {
@@ -71,13 +60,8 @@ namespace Gaziden_VTYS_Proje
             SessionContext session = serviceContainer.SessionManager.RequireAdminSession();
 
             _serviceContainer = serviceContainer;
-            _isPostgresMode = true;
-            _appContext = null;
-            _ownsAppContext = false;
             _sessionContext = session;
 
-            InitializeComponent();
-            ApplyTheme();
             ConfigureAdminSessionDisplay();
 
             BrandVisualHelper.EnableDoubleBuffering(pnlHeader);
@@ -86,44 +70,6 @@ namespace Gaziden_VTYS_Proje
 
             _serviceContainer.SessionManager.SessionChanged += SessionManager_SessionChanged;
             FormClosing += AdminForm_FormClosing;
-        }
-
-        public AdminForm(PreviewAppContext appContext, SessionContext sessionContext)
-        {
-            if (!CanOpenForSession(sessionContext))
-            {
-                throw new UnauthorizedAccessException("Yönetici paneline yalnızca Admin rolüne sahip oturumlar erişebilir.");
-            }
-
-            _sessionContext = sessionContext;
-
-            if (appContext != null)
-            {
-                _appContext = appContext;
-                _ownsAppContext = false;
-            }
-            else if (LicenseManager.UsageMode != LicenseUsageMode.Designtime)
-            {
-                _appContext = new PreviewAppContext();
-                _ownsAppContext = true;
-            }
-
-            InitializeComponent();
-            ApplyTheme();
-            ConfigureAdminSessionDisplay();
-
-            BrandVisualHelper.EnableDoubleBuffering(pnlHeader);
-            BrandVisualHelper.EnableDoubleBuffering(pnlSidebar);
-            BrandVisualHelper.EnableDoubleBuffering(pnlContent);
-
-            if (_appContext != null)
-            {
-                _appContext.ListingStore.ListingsChanged += AppContext_DataChanged;
-                _appContext.FavoriteStore.FavoriteChanged += AppContext_FavoriteChanged;
-                _appContext.UserStore.UserProfileUpdated += AppContext_UserProfileUpdated;
-                _appContext.UserStore.UsersChanged += AppContext_DataChanged;
-                _appContext.CatalogStore.CatalogChanged += AppContext_DataChanged;
-            }
         }
 
         private void ApplyTheme()
@@ -154,44 +100,15 @@ namespace Gaziden_VTYS_Proje
 
         private void ConfigureAdminSessionDisplay()
         {
-            if (_isPostgresMode)
-            {
-                SessionContext active = _serviceContainer != null ? _serviceContainer.SessionManager.CurrentSession : _sessionContext;
-                string fullName = active != null && !string.IsNullOrWhiteSpace(active.FullName)
-                    ? active.FullName
-                    : "Yönetici";
+            SessionContext active = _serviceContainer != null ? _serviceContainer.SessionManager.CurrentSession : _sessionContext;
+            string fullName = active != null && !string.IsNullOrWhiteSpace(active.FullName)
+                ? active.FullName
+                : "Yönetici";
 
-                lblAdminName.Text = fullName;
-                Text = "Gaziden - Yönetim Paneli";
-                lblAdminRole.Text = active != null ? active.Role.ToTurkishText() : UserRole.Admin.ToTurkishText();
-                lblPreviewMode.Visible = false;
-                pnlAdminAvatar.Invalidate();
-                return;
-            }
-
-            UserPreviewModel adminUser = _appContext != null
-                ? _appContext.UserStore.GetById(_sessionContext.UserId)
-                : null;
-
-            string adminFullName = (adminUser != null && !string.IsNullOrWhiteSpace(adminUser.FullName))
-                ? adminUser.FullName
-                : "Önizleme Yöneticisi";
-
-            lblAdminName.Text = adminFullName;
-
-            if (_sessionContext.IsPreviewSession)
-            {
-                Text = "Gaziden - Yönetim Paneli (Önizleme Modu)";
-                lblAdminRole.Text = _sessionContext.Role.ToTurkishText() + " (Önizleme)";
-                lblPreviewMode.Visible = true;
-            }
-            else
-            {
-                Text = "Gaziden - Yönetim Paneli";
-                lblAdminRole.Text = _sessionContext.Role.ToTurkishText();
-                lblPreviewMode.Visible = false;
-            }
-
+            lblAdminName.Text = fullName;
+            Text = "Gaziden - Yönetim Paneli";
+            lblAdminRole.Text = active != null ? active.Role.ToTurkishText() : UserRole.Admin.ToTurkishText();
+            lblPreviewMode.Visible = false;
             pnlAdminAvatar.Invalidate();
         }
 
@@ -318,37 +235,27 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToDashboard()
         {
+            if (_serviceContainer == null) return;
             bool createdNow = false;
             if (_dashboardControl == null || _dashboardControl.IsDisposed)
             {
                 _dashboardControl = new AdminDashboardControl();
                 _dashboardControl.Dock = DockStyle.Fill;
-                if (_isPostgresMode)
-                {
-                    _dashboardControl.SetPostgresServices(
-                        _serviceContainer.AdminDashboardService,
-                        _serviceContainer.SessionManager);
-                    _dashboardControl.SessionInvalidated += Dashboard_SessionInvalidated;
-                }
-                else
-                {
-                    _dashboardControl.SetContext(_appContext);
-                }
+                _dashboardControl.SetPostgresServices(
+                    _serviceContainer.AdminDashboardService,
+                    _serviceContainer.SessionManager);
+                _dashboardControl.SessionInvalidated += Dashboard_SessionInvalidated;
                 _dashboardControl.NavigateToUserManagementRequested += Dashboard_NavigateToUserManagement;
                 _dashboardControl.NavigateToListingManagementRequested += Dashboard_NavigateToListingManagement;
                 _dashboardControl.NavigateToVehicleManagementRequested += Dashboard_NavigateToVehicleManagement;
                 _dashboardControl.NavigateToReportsRequested += Dashboard_NavigateToReports;
                 createdNow = true;
             }
-            else if (!_isPostgresMode)
-            {
-                _dashboardControl.RefreshData();
-            }
 
             ShowContentControl(_dashboardControl);
             SetActiveNavigationButton(btnDashboard);
 
-            if (_isPostgresMode && !createdNow)
+            if (!createdNow)
             {
                 TriggerDashboardRefreshAsync();
             }
@@ -369,33 +276,23 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToUserManagement()
         {
+            if (_serviceContainer == null) return;
             bool createdNow = false;
             if (_userManagementControl == null || _userManagementControl.IsDisposed)
             {
                 _userManagementControl = new UserManagementControl();
                 _userManagementControl.Dock = DockStyle.Fill;
-                if (_isPostgresMode)
-                {
-                    _userManagementControl.SetPostgresServices(
-                        _serviceContainer.AdminUserService,
-                        _serviceContainer.SessionManager);
-                    _userManagementControl.SessionInvalidated += UserManagement_SessionInvalidated;
-                }
-                else
-                {
-                    _userManagementControl.SetContext(_appContext, _sessionContext);
-                }
+                _userManagementControl.SetPostgresServices(
+                    _serviceContainer.AdminUserService,
+                    _serviceContainer.SessionManager);
+                _userManagementControl.SessionInvalidated += UserManagement_SessionInvalidated;
                 createdNow = true;
-            }
-            else if (!_isPostgresMode)
-            {
-                _userManagementControl.RefreshData();
             }
 
             ShowContentControl(_userManagementControl);
             SetActiveNavigationButton(btnUserManagement);
 
-            if (_isPostgresMode && !createdNow)
+            if (!createdNow)
             {
                 TriggerUserManagementRefreshAsync();
             }
@@ -416,35 +313,25 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToListingManagement()
         {
+            if (_serviceContainer == null) return;
             bool createdNow = false;
             if (_listingManagementControl == null || _listingManagementControl.IsDisposed)
             {
                 _listingManagementControl = new ListingManagementControl();
                 _listingManagementControl.Dock = DockStyle.Fill;
-                if (_isPostgresMode)
-                {
-                    _listingManagementControl.SetPostgresServices(
-                        _serviceContainer.AdminListingService,
-                        _serviceContainer.CatalogService,
-                        _serviceContainer.AdminUserService,
-                        _serviceContainer.SessionManager);
-                    _listingManagementControl.SessionInvalidated += ListingManagement_SessionInvalidated;
-                }
-                else
-                {
-                    _listingManagementControl.SetContext(_appContext, _sessionContext);
-                }
+                _listingManagementControl.SetPostgresServices(
+                    _serviceContainer.AdminListingService,
+                    _serviceContainer.CatalogService,
+                    _serviceContainer.AdminUserService,
+                    _serviceContainer.SessionManager);
+                _listingManagementControl.SessionInvalidated += ListingManagement_SessionInvalidated;
                 createdNow = true;
-            }
-            else if (!_isPostgresMode)
-            {
-                _listingManagementControl.RefreshData();
             }
 
             ShowContentControl(_listingManagementControl);
             SetActiveNavigationButton(btnListingManagement);
 
-            if (_isPostgresMode && !createdNow)
+            if (!createdNow)
             {
                 TriggerListingManagementRefreshAsync();
             }
@@ -465,33 +352,23 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToVehicleManagement()
         {
+            if (_serviceContainer == null) return;
             bool createdNow = false;
             if (_vehicleManagementControl == null || _vehicleManagementControl.IsDisposed)
             {
                 _vehicleManagementControl = new VehicleManagementControl();
                 _vehicleManagementControl.Dock = DockStyle.Fill;
-                if (_isPostgresMode)
-                {
-                    _vehicleManagementControl.SetPostgresServices(
-                        _serviceContainer.AdminCatalogService,
-                        _serviceContainer.SessionManager);
-                    _vehicleManagementControl.SessionInvalidated += VehicleManagement_SessionInvalidated;
-                }
-                else
-                {
-                    _vehicleManagementControl.SetContext(_appContext, _sessionContext);
-                }
+                _vehicleManagementControl.SetPostgresServices(
+                    _serviceContainer.AdminCatalogService,
+                    _serviceContainer.SessionManager);
+                _vehicleManagementControl.SessionInvalidated += VehicleManagement_SessionInvalidated;
                 createdNow = true;
-            }
-            else if (!_isPostgresMode)
-            {
-                _vehicleManagementControl.RefreshData();
             }
 
             ShowContentControl(_vehicleManagementControl);
             SetActiveNavigationButton(btnVehicleManagement);
 
-            if (_isPostgresMode && !createdNow)
+            if (!createdNow)
             {
                 TriggerVehicleManagementRefreshAsync();
             }
@@ -512,33 +389,23 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToReports()
         {
+            if (_serviceContainer == null) return;
             bool createdNow = false;
             if (_reportsControl == null || _reportsControl.IsDisposed)
             {
                 _reportsControl = new ReportsControl();
                 _reportsControl.Dock = DockStyle.Fill;
-                if (_isPostgresMode)
-                {
-                    _reportsControl.SetPostgresServices(
-                        _serviceContainer.AdminReportService,
-                        _serviceContainer.SessionManager);
-                    _reportsControl.SessionInvalidated += ReportsControl_SessionInvalidated;
-                }
-                else
-                {
-                    _reportsControl.SetContext(_appContext, _sessionContext);
-                }
+                _reportsControl.SetPostgresServices(
+                    _serviceContainer.AdminReportService,
+                    _serviceContainer.SessionManager);
+                _reportsControl.SessionInvalidated += ReportsControl_SessionInvalidated;
                 createdNow = true;
-            }
-            else if (!_isPostgresMode)
-            {
-                _reportsControl.RefreshOverviewStatistics();
             }
 
             ShowContentControl(_reportsControl);
             SetActiveNavigationButton(btnReports);
 
-            if (_isPostgresMode && !createdNow)
+            if (!createdNow)
             {
                 TriggerReportsRefreshAsync();
             }
@@ -555,15 +422,6 @@ namespace Gaziden_VTYS_Proje
         private void ReportsControl_SessionInvalidated(object sender, EventArgs e)
         {
             HandleSessionInvalidated();
-        }
-
-        private void ShowPlannedModuleMessage(string message)
-        {
-            MessageBox.Show(
-                message,
-                "Gaziden - Yönetim Paneli",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
         }
 
         private void ShowContentControl(UserControl targetControl)
@@ -620,50 +478,6 @@ namespace Gaziden_VTYS_Proje
             }
         }
 
-        private void AppContext_DataChanged(object sender, EventArgs e)
-        {
-            RefreshDashboardIfLoaded();
-        }
-
-        private void AppContext_FavoriteChanged(object sender, int listingId)
-        {
-            RefreshDashboardIfLoaded();
-        }
-
-        private void AppContext_UserProfileUpdated(object sender, UserPreviewModel updatedUser)
-        {
-            ConfigureAdminSessionDisplay();
-            RefreshDashboardIfLoaded();
-        }
-
-        private void RefreshDashboardIfLoaded()
-        {
-            if (_dashboardControl != null && !_dashboardControl.IsDisposed)
-            {
-                _dashboardControl.RefreshData();
-            }
-
-            if (_userManagementControl != null && !_userManagementControl.IsDisposed)
-            {
-                _userManagementControl.RefreshData();
-            }
-
-            if (_listingManagementControl != null && !_listingManagementControl.IsDisposed)
-            {
-                _listingManagementControl.RefreshData();
-            }
-
-            if (_vehicleManagementControl != null && !_vehicleManagementControl.IsDisposed)
-            {
-                _vehicleManagementControl.RefreshData();
-            }
-
-            if (_reportsControl != null && !_reportsControl.IsDisposed)
-            {
-                _reportsControl.NotifyPlatformDataChanged();
-            }
-        }
-
         private void CleanupAdminResources()
         {
             if (_resourcesCleaned)
@@ -679,15 +493,6 @@ namespace Gaziden_VTYS_Proje
                 _serviceContainer.SessionManager.SessionChanged -= SessionManager_SessionChanged;
             }
 
-            if (_appContext != null)
-            {
-                _appContext.ListingStore.ListingsChanged -= AppContext_DataChanged;
-                _appContext.FavoriteStore.FavoriteChanged -= AppContext_FavoriteChanged;
-                _appContext.UserStore.UserProfileUpdated -= AppContext_UserProfileUpdated;
-                _appContext.UserStore.UsersChanged -= AppContext_DataChanged;
-                _appContext.CatalogStore.CatalogChanged -= AppContext_DataChanged;
-            }
-
             if (_userManagementControl != null)
             {
                 _userManagementControl.CancelPendingOperations();
@@ -701,6 +506,8 @@ namespace Gaziden_VTYS_Proje
 
             if (_listingManagementControl != null)
             {
+                _listingManagementControl.CancelPendingOperations();
+                _listingManagementControl.SessionInvalidated -= ListingManagement_SessionInvalidated;
                 if (!_listingManagementControl.IsDisposed)
                 {
                     _listingManagementControl.Dispose();
@@ -710,6 +517,8 @@ namespace Gaziden_VTYS_Proje
 
             if (_vehicleManagementControl != null)
             {
+                _vehicleManagementControl.CancelPendingOperations();
+                _vehicleManagementControl.SessionInvalidated -= VehicleManagement_SessionInvalidated;
                 if (!_vehicleManagementControl.IsDisposed)
                 {
                     _vehicleManagementControl.Dispose();
@@ -719,6 +528,8 @@ namespace Gaziden_VTYS_Proje
 
             if (_reportsControl != null)
             {
+                _reportsControl.CancelPendingOperations();
+                _reportsControl.SessionInvalidated -= ReportsControl_SessionInvalidated;
                 if (!_reportsControl.IsDisposed)
                 {
                     _reportsControl.Dispose();
@@ -749,11 +560,6 @@ namespace Gaziden_VTYS_Proje
 
             _navFontActive.Dispose();
             _navFontRegular.Dispose();
-
-            if (_ownsAppContext && _appContext != null)
-            {
-                _appContext.Dispose();
-            }
         }
 
         private void Dashboard_NavigateToUserManagement(object sender, EventArgs e)
@@ -812,7 +618,7 @@ namespace Gaziden_VTYS_Proje
             CancelPendingControlOperations();
             ClosedByLogout = true;
 
-            if (_isPostgresMode && _serviceContainer != null && _serviceContainer.AuthService != null)
+            if (_serviceContainer != null && _serviceContainer.AuthService != null)
             {
                 _serviceContainer.AuthService.Logout();
             }
@@ -837,26 +643,15 @@ namespace Gaziden_VTYS_Proje
             }
 
             string initials = "AY";
-            if (_isPostgresMode)
+            SessionContext active = _serviceContainer != null ? _serviceContainer.SessionManager.CurrentSession : _sessionContext;
+            if (active != null)
             {
-                SessionContext active = _serviceContainer != null ? _serviceContainer.SessionManager.CurrentSession : _sessionContext;
-                if (active != null)
+                string f = string.IsNullOrWhiteSpace(active.FirstName) ? string.Empty : active.FirstName.Trim().Substring(0, 1).ToUpperInvariant();
+                string l = string.IsNullOrWhiteSpace(active.LastName) ? string.Empty : active.LastName.Trim().Substring(0, 1).ToUpperInvariant();
+                string combined = f + l;
+                if (!string.IsNullOrEmpty(combined))
                 {
-                    string f = string.IsNullOrWhiteSpace(active.FirstName) ? string.Empty : active.FirstName.Trim().Substring(0, 1).ToUpperInvariant();
-                    string l = string.IsNullOrWhiteSpace(active.LastName) ? string.Empty : active.LastName.Trim().Substring(0, 1).ToUpperInvariant();
-                    string combined = f + l;
-                    if (!string.IsNullOrEmpty(combined))
-                    {
-                        initials = combined;
-                    }
-                }
-            }
-            else if (_appContext != null)
-            {
-                UserPreviewModel adminUser = _appContext.UserStore.GetById(_sessionContext.UserId);
-                if (adminUser != null && !string.IsNullOrWhiteSpace(adminUser.Initials))
-                {
-                    initials = adminUser.Initials;
+                    initials = combined;
                 }
             }
 

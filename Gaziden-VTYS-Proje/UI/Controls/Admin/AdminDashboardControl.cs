@@ -7,7 +7,6 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.Security;
 using Gaziden_VTYS_Proje.Services;
@@ -19,12 +18,9 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
     {
         private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
 
-        private PreviewAppContext _appContext;
-        private AdminDashboardStatistics _currentStats;
         private AdminDashboardService _dashboardService;
         private SessionManager _sessionManager;
         private AdminDashboardData _postgresData;
-        private bool _isPostgresMode;
         private long _requestSequence;
         private CancellationTokenSource _loadCts;
         private ToolTip _statToolTip;
@@ -34,11 +30,6 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
         public event EventHandler NavigateToVehicleManagementRequested;
         public event EventHandler NavigateToReportsRequested;
         public event EventHandler SessionInvalidated;
-
-        public AdminDashboardStatistics CurrentStatistics
-        {
-            get { return _currentStats; }
-        }
 
         public AdminDashboardData CurrentPostgresData
         {
@@ -114,13 +105,9 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             }
 
             SyncContentWidth();
-            if (_isPostgresMode)
+            if (_dashboardService != null)
             {
                 TriggerPostgresRefresh();
-            }
-            else if (_appContext != null)
-            {
-                RefreshData();
             }
         }
 
@@ -143,9 +130,6 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
             _dashboardService = dashboardService;
             _sessionManager = sessionManager;
-            _isPostgresMode = true;
-            _appContext = null;
-            _currentStats = null;
             lblPreviewDisclaimer.Text = "Canlı PostgreSQL verileri yükleniyor...";
         }
 
@@ -156,7 +140,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         public async Task RefreshPostgresAsync()
         {
-            if (!_isPostgresMode || _dashboardService == null || IsDisposed)
+            if (_dashboardService == null || IsDisposed)
             {
                 return;
             }
@@ -307,143 +291,9 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             dgvRecentUsers.ClearSelection();
         }
 
-        public void SetContext(PreviewAppContext appContext)
-        {
-            _appContext = appContext;
-            _isPostgresMode = false;
-            _postgresData = null;
-            if (!IsInDesignMode())
-            {
-                RefreshData();
-            }
-        }
-
         public void RefreshData()
         {
-            if (_isPostgresMode)
-            {
-                TriggerPostgresRefresh();
-                return;
-            }
-
-            pnlScrollHost.AutoScroll = false;
-            pnlScrollHost.HorizontalScroll.Enabled = false;
-            pnlScrollHost.HorizontalScroll.Visible = false;
-            pnlScrollHost.HorizontalScroll.Maximum = 0;
-            pnlScrollHost.AutoScroll = true;
-
-            lblCurrentDate.Text = DateTime.Today.ToString("dd MMMM yyyy", TrCulture);
-
-            InMemoryUserStore userStore = _appContext != null ? _appContext.UserStore : null;
-            InMemoryListingStore listingStore = _appContext != null ? _appContext.ListingStore : null;
-            InMemoryFavoriteStore favoriteStore = _appContext != null ? _appContext.FavoriteStore : null;
-
-            _currentStats = AdminDashboardStatistics.Compute(userStore, listingStore, favoriteStore);
-            BindStatistics(_currentStats);
-            BindRecentListings(_currentStats.RecentListings, userStore, listingStore);
-            BindRecentUsers(_currentStats.RecentUsers);
-
-            pnlListingStatusChart.Invalidate();
-            pnlBrandDistribution.Invalidate();
-        }
-
-        private void BindStatistics(AdminDashboardStatistics stats)
-        {
-            if (stats == null)
-            {
-                return;
-            }
-
-            lblTotalUsers.Text = stats.TotalUsers.ToString("N0", TrCulture);
-            lblTotalListings.Text = stats.TotalListings.ToString("N0", TrCulture);
-            lblActiveListings.Text = stats.ActiveListings.ToString("N0", TrCulture);
-            lblInactiveListings.Text = stats.InactiveListings.ToString("N0", TrCulture);
-            lblSoldListings.Text = stats.SoldListings.ToString("N0", TrCulture);
-            lblTotalFavorites.Text = stats.TotalFavorites.ToString("N0", TrCulture);
-        }
-
-        private void BindRecentListings(
-            IReadOnlyList<ListingPreviewModel> listings,
-            InMemoryUserStore userStore,
-            InMemoryListingStore listingStore)
-        {
-            dgvRecentListings.Rows.Clear();
-
-            if (listings == null || listings.Count == 0)
-            {
-                return;
-            }
-
-            foreach (ListingPreviewModel item in listings)
-            {
-                string sellerName = ResolveSellerName(item, userStore, listingStore);
-                string formattedPrice = string.Format(TrCulture, "{0:N0} TL", item.Price);
-                string formattedDate = item.ListingDate.ToString("dd.MM.yyyy", TrCulture);
-                string statusText = item.Status.ToTurkishText();
-
-                dgvRecentListings.Rows.Add(
-                    "#" + item.Id.ToString(TrCulture),
-                    item.Title ?? string.Empty,
-                    sellerName,
-                    formattedPrice,
-                    formattedDate,
-                    statusText);
-            }
-
-            dgvRecentListings.ClearSelection();
-        }
-
-        private static string ResolveSellerName(
-            ListingPreviewModel listing,
-            InMemoryUserStore userStore,
-            InMemoryListingStore listingStore)
-        {
-            if (listing == null)
-            {
-                return "Belirtilmemiş";
-            }
-
-            if (userStore != null && listing.OwnerId > 0)
-            {
-                UserPreviewModel owner = userStore.GetById(listing.OwnerId);
-                if (owner != null && !string.IsNullOrWhiteSpace(owner.FullName))
-                {
-                    return owner.FullName;
-                }
-            }
-
-            if (listingStore != null)
-            {
-                ListingDetailModel detail = listingStore.GetDetailById(listing.Id);
-                if (detail != null && !string.IsNullOrWhiteSpace(detail.SellerName))
-                {
-                    return detail.SellerName;
-                }
-            }
-
-            return "Belirtilmemiş";
-        }
-
-        private void BindRecentUsers(IReadOnlyList<UserPreviewModel> users)
-        {
-            dgvRecentUsers.Rows.Clear();
-
-            if (users == null || users.Count == 0)
-            {
-                return;
-            }
-
-            foreach (UserPreviewModel user in users)
-            {
-                dgvRecentUsers.Rows.Add(
-                    "#" + user.Id.ToString(TrCulture),
-                    user.FullName,
-                    user.Email ?? string.Empty,
-                    user.Role.ToTurkishText(),
-                    user.CreatedAt.ToString("dd.MM.yyyy", TrCulture));
-            }
-
-            dgvRecentUsers.ClearSelection();
+            TriggerPostgresRefresh();
         }
 
         private void PnlScrollHost_Resize(object sender, EventArgs e)
@@ -480,37 +330,16 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             int w = pnlListingStatusChart.Width;
             int h = pnlListingStatusChart.Height;
 
-            long total;
-            long active;
-            long inactive;
-            long sold;
-
-            if (_isPostgresMode)
+            if (_postgresData == null || _postgresData.TotalListings <= 0)
             {
-                if (_postgresData == null || _postgresData.TotalListings <= 0)
-                {
-                    DrawEmptyChartMessage(g, w, h, "Henüz ilan bulunmuyor.");
-                    return;
-                }
-
-                total = _postgresData.TotalListings;
-                active = _postgresData.ActiveListings;
-                inactive = _postgresData.InactiveListings;
-                sold = _postgresData.SoldListings;
+                DrawEmptyChartMessage(g, w, h, "Henüz ilan bulunmuyor.");
+                return;
             }
-            else
-            {
-                if (_currentStats == null || _currentStats.TotalListings <= 0)
-                {
-                    DrawEmptyChartMessage(g, w, h, "Henüz ilan bulunmuyor.");
-                    return;
-                }
 
-                total = _currentStats.TotalListings;
-                active = _currentStats.ActiveListings;
-                inactive = _currentStats.InactiveListings;
-                sold = _currentStats.SoldListings;
-            }
+            long total = _postgresData.TotalListings;
+            long active = _postgresData.ActiveListings;
+            long inactive = _postgresData.InactiveListings;
+            long sold = _postgresData.SoldListings;
 
             // Sol tarafta halka grafik, sağ tarafta sayısal ve yüzdelik açıklamalar
             int donutSize = Math.Min(138, Math.Min(h - 24, (w / 2) - 24));
@@ -615,23 +444,12 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             int h = pnlBrandDistribution.Height;
 
             List<KeyValuePair<string, long>> brandRows = new List<KeyValuePair<string, long>>();
-            if (_isPostgresMode)
+            if (_postgresData != null && _postgresData.TopActiveBrands != null)
             {
-                if (_postgresData != null && _postgresData.TopActiveBrands != null)
+                for (int i = 0; i < _postgresData.TopActiveBrands.Count; i++)
                 {
-                    for (int i = 0; i < _postgresData.TopActiveBrands.Count; i++)
-                    {
-                        AdminDashboardBrandItem b = _postgresData.TopActiveBrands[i];
-                        brandRows.Add(new KeyValuePair<string, long>(b.BrandName, b.ActiveListingCount));
-                    }
-                }
-            }
-            else if (_currentStats != null && _currentStats.TopActiveBrands != null)
-            {
-                for (int i = 0; i < _currentStats.TopActiveBrands.Count; i++)
-                {
-                    BrandListingCount b = _currentStats.TopActiveBrands[i];
-                    brandRows.Add(new KeyValuePair<string, long>(b.Brand, b.Count));
+                    AdminDashboardBrandItem b = _postgresData.TopActiveBrands[i];
+                    brandRows.Add(new KeyValuePair<string, long>(b.BrandName, b.ActiveListingCount));
                 }
             }
 
@@ -767,13 +585,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         private async void BtnRefresh_Click(object sender, EventArgs e)
         {
-            if (_isPostgresMode)
-            {
-                await RefreshPostgresAsync();
-                return;
-            }
-
-            RefreshData();
+            await RefreshPostgresAsync();
         }
 
         private void BtnViewAllListings_Click(object sender, EventArgs e)

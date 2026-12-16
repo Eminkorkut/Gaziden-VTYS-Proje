@@ -9,7 +9,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.Security;
 using Gaziden_VTYS_Proje.Services;
@@ -65,12 +64,9 @@ namespace Gaziden_VTYS_Proje
             "05 — Önizleme"
         };
 
-        protected readonly InMemoryListingStore _listingStore;
-        protected readonly InMemoryUserStore _userStore;
         protected readonly CatalogService _catalogService;
         protected readonly ListingService _listingService;
         protected readonly SessionManager _sessionManager;
-        protected readonly bool _isPostgresMode;
         protected readonly ListingDraftModel _draft = new ListingDraftModel();
         protected readonly bool[] _completedSteps = new bool[5];
         protected readonly Font _stepFontActive = new Font(AppTheme.FontFamilySemibold, 9.5F, FontStyle.Bold);
@@ -88,26 +84,25 @@ namespace Gaziden_VTYS_Proje
         public int PublishedListingId { get; protected set; }
         public bool SessionInvalidated { get; protected set; }
 
-#if DEBUG
-        private Button _btnAddDebugPhoto;
-        private int _debugPhotoCounter;
-#endif
-
-        public ListingDetailModel PublishedListing { get; private set; }
-
         public int CurrentStepIndex
         {
             get { return _currentStep; }
         }
 
         public CreateListingForm()
-            : this((InMemoryListingStore)null, (InMemoryUserStore)null)
         {
-        }
+            EditorMode = ListingEditorMode.Create;
 
-        public CreateListingForm(InMemoryListingStore listingStore)
-            : this(listingStore, null)
-        {
+            InitializeComponent();
+            BuildStepFormFields();
+            ApplyTheme();
+
+            BrandVisualHelper.EnableDoubleBuffering(pnlHeader);
+            BrandVisualHelper.EnableDoubleBuffering(pnlSteps);
+            BrandVisualHelper.EnableDoubleBuffering(pnlStepContent);
+            BrandVisualHelper.EnableDoubleBuffering(picCoverPreview);
+
+            previewCard.IsPreviewOnly = true;
         }
 
         public CreateListingForm(CatalogService catalogService, ListingService listingService, SessionManager sessionManager)
@@ -121,6 +116,7 @@ namespace Gaziden_VTYS_Proje
         }
 
         private CreateListingForm(CatalogService catalogService, SessionManager sessionManager, bool requireListingService, ListingService listingService)
+            : this()
         {
             if (catalogService == null)
             {
@@ -137,22 +133,9 @@ namespace Gaziden_VTYS_Proje
                 throw new ArgumentNullException("sessionManager");
             }
 
-            EditorMode = ListingEditorMode.Create;
             _catalogService = catalogService;
             _listingService = listingService;
             _sessionManager = sessionManager;
-            _isPostgresMode = true;
-
-            InitializeComponent();
-            BuildStepFormFields();
-            ApplyTheme();
-
-            BrandVisualHelper.EnableDoubleBuffering(pnlHeader);
-            BrandVisualHelper.EnableDoubleBuffering(pnlSteps);
-            BrandVisualHelper.EnableDoubleBuffering(pnlStepContent);
-            BrandVisualHelper.EnableDoubleBuffering(picCoverPreview);
-
-            previewCard.IsPreviewOnly = true;
 
             if (!IsInDesignMode())
             {
@@ -164,7 +147,7 @@ namespace Gaziden_VTYS_Proje
 
         private async void CreateListingForm_Shown(object sender, EventArgs e)
         {
-            if (!_isPostgresMode || IsInDesignMode())
+            if (_catalogService == null || IsInDesignMode())
             {
                 return;
             }
@@ -191,19 +174,19 @@ namespace Gaziden_VTYS_Proje
                 PopulateCatalogCombo(cmbBrand, new List<CatalogOptionItem>(), includePrompt: true);
                 PopulateCatalogCombo(cmbModel, new List<CatalogOptionItem>(), includePrompt: true);
 
-                PopulateComboWithPrompt(cmbBodyType, MockVehicleCatalog.BodyTypes);
-                PopulateComboWithPrompt(cmbColor, MockVehicleCatalog.Colors);
-                PopulateComboWithPrompt(cmbVehicleCondition, MockVehicleCatalog.VehicleConditions);
-                PopulateComboWithPrompt(cmbFuelType, MockVehicleCatalog.FuelTypes);
-                PopulateComboWithPrompt(cmbTransmission, MockVehicleCatalog.Transmissions);
+                PopulateComboWithPrompt(cmbBodyType, VehicleDomainOptions.BodyTypes);
+                PopulateComboWithPrompt(cmbColor, VehicleDomainOptions.Colors);
+                PopulateComboWithPrompt(cmbVehicleCondition, VehicleDomainOptions.VehicleConditions);
+                PopulateComboWithPrompt(cmbFuelType, VehicleDomainOptions.FuelTypes);
+                PopulateComboWithPrompt(cmbTransmission, VehicleDomainOptions.Transmissions);
 
                 cmbDriveType.Items.Clear();
-                cmbDriveType.Items.AddRange(MockVehicleCatalog.DriveTypes);
+                cmbDriveType.Items.AddRange(VehicleDomainOptions.DriveTypes);
                 cmbDriveType.SelectedIndex = cmbDriveType.Items.IndexOf("Belirtilmemiş");
 
-                PopulateComboWithPrompt(cmbHeavyDamage, MockVehicleCatalog.TriStateOptions);
-                PopulateComboWithPrompt(cmbExchange, MockVehicleCatalog.TriStateOptions);
-                PopulateComboWithPrompt(cmbWarranty, MockVehicleCatalog.TriStateOptions);
+                PopulateComboWithPrompt(cmbHeavyDamage, VehicleDomainOptions.TriStateOptions);
+                PopulateComboWithPrompt(cmbExchange, VehicleDomainOptions.TriStateOptions);
+                PopulateComboWithPrompt(cmbWarranty, VehicleDomainOptions.TriStateOptions);
 
                 PopulateCatalogCombo(cmbCity, new List<CatalogOptionItem>(), includePrompt: true);
                 PopulateCatalogCombo(cmbDistrict, new List<CatalogOptionItem>(), includePrompt: true);
@@ -349,34 +332,6 @@ namespace Gaziden_VTYS_Proje
                 }
             }
             return next;
-        }
-
-        public CreateListingForm(InMemoryListingStore listingStore, InMemoryUserStore userStore)
-        {
-            EditorMode = ListingEditorMode.Create;
-            _listingStore = listingStore;
-            _userStore = userStore;
-
-            InitializeComponent();
-            BuildStepFormFields();
-            ApplyTheme();
-
-            BrandVisualHelper.EnableDoubleBuffering(pnlHeader);
-            BrandVisualHelper.EnableDoubleBuffering(pnlSteps);
-            BrandVisualHelper.EnableDoubleBuffering(pnlStepContent);
-            BrandVisualHelper.EnableDoubleBuffering(picCoverPreview);
-
-            previewCard.IsPreviewOnly = true;
-
-#if DEBUG
-            InitializeDebugSamplePhotoButton();
-#endif
-
-            if (!IsInDesignMode())
-            {
-                InitializeCatalogOptions();
-                GoToStep(0);
-            }
         }
 
         private bool IsInDesignMode()
@@ -536,85 +491,6 @@ namespace Gaziden_VTYS_Proje
             return wrapper;
         }
 
-#if DEBUG
-        private void InitializeDebugSamplePhotoButton()
-        {
-            _btnAddDebugPhoto = new Button();
-            _btnAddDebugPhoto.Name = "btnAddDebugPhoto";
-            _btnAddDebugPhoto.Text = "Örnek Fotoğraf Ekle (DEBUG)";
-            _btnAddDebugPhoto.Cursor = Cursors.Hand;
-            _btnAddDebugPhoto.Dock = DockStyle.Left;
-            _btnAddDebugPhoto.FlatStyle = FlatStyle.Flat;
-            _btnAddDebugPhoto.FlatAppearance.BorderColor = AppTheme.Border;
-            _btnAddDebugPhoto.FlatAppearance.BorderSize = 1;
-            _btnAddDebugPhoto.BackColor = AppTheme.Surface;
-            _btnAddDebugPhoto.ForeColor = AppTheme.Dark;
-            _btnAddDebugPhoto.Font = new Font(AppTheme.FontFamily, 8.75F, FontStyle.Regular);
-            _btnAddDebugPhoto.Size = new Size(190, 40);
-            _btnAddDebugPhoto.Click += BtnAddDebugPhoto_Click;
-
-            Panel spacer = new Panel();
-            spacer.Dock = DockStyle.Left;
-            spacer.Width = 10;
-
-            pnlPhotoToolbar.Controls.Add(spacer);
-            pnlPhotoToolbar.Controls.Add(_btnAddDebugPhoto);
-            pnlPhotoToolbar.Controls.SetChildIndex(lblPhotoCount, 0);
-            pnlPhotoToolbar.Controls.SetChildIndex(_btnAddDebugPhoto, 1);
-            pnlPhotoToolbar.Controls.SetChildIndex(spacer, 2);
-            pnlPhotoToolbar.Controls.SetChildIndex(btnAddPhotos, 3);
-        }
-
-        private void BtnAddDebugPhoto_Click(object sender, EventArgs e)
-        {
-            AddDebugSamplePhoto();
-        }
-
-        public bool AddDebugSamplePhoto()
-        {
-            if (_draft.Photos.Count >= MaxPhotos)
-            {
-                ShowValidation("En fazla 10 fotoğraf ekleyebilirsiniz.");
-                return false;
-            }
-
-            _debugPhotoCounter++;
-            string[] perspectives = { "side", "front", "rear", "interior" };
-            string perspective = perspectives[(_debugPhotoCounter - 1) % perspectives.Length];
-
-            Bitmap displayBmp = new Bitmap(640, 420);
-            using (Graphics g = Graphics.FromImage(displayBmp))
-            {
-                BrandVisualHelper.DrawGalleryVehiclePerspective(
-                    g,
-                    displayBmp.Size,
-                    GetSelectedValue(cmbBrand) ?? "Gaziden",
-                    GetSelectedValue(cmbModel) ?? "Otomobil",
-                    perspective,
-                    "Örnek Yerel Fotoğraf #" + _debugPhotoCounter.ToString(TrCulture),
-                    _debugPhotoCounter,
-                    isThumbnail: false);
-            }
-
-            Bitmap thumbBmp = CreateResizedBitmap(displayBmp, MaxThumbWidth, MaxThumbHeight);
-
-            ListingDraftPhotoItem item = new ListingDraftPhotoItem
-            {
-                SourcePath = "debug://sample-" + _debugPhotoCounter.ToString(TrCulture),
-                FileName = "ornek-foto-" + _debugPhotoCounter.ToString(TrCulture) + ".png",
-                DisplayImage = displayBmp,
-                ThumbnailImage = thumbBmp,
-                IsCover = _draft.Photos.Count == 0
-            };
-
-            _draft.Photos.Add(item);
-            _isDirty = true;
-            ClearValidation();
-            RefreshPhotoGalleryUI();
-            return true;
-        }
-#endif
-
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
@@ -642,49 +518,6 @@ namespace Gaziden_VTYS_Proje
             {
                 Size = new Size(safeWidth, safeHeight);
                 CenterToParent();
-            }
-        }
-
-        private void InitializeCatalogOptions()
-        {
-            _isInitializing = true;
-            try
-            {
-                int currentYear = DateTime.Today.Year;
-                nudModelYear.Minimum = 1950;
-                nudModelYear.Maximum = currentYear;
-                nudModelYear.Value = currentYear;
-
-                cmbCategory.Items.Clear();
-                cmbCategory.Items.AddRange(MockVehicleCatalog.Categories);
-                cmbCategory.SelectedIndex = 0;
-
-                PopulateComboWithPrompt(cmbBrand, GetAvailableBrandNames());
-                PopulateComboWithPrompt(cmbModel, new List<string>());
-                PopulateComboWithPrompt(cmbBodyType, MockVehicleCatalog.BodyTypes);
-                PopulateComboWithPrompt(cmbColor, MockVehicleCatalog.Colors);
-                PopulateComboWithPrompt(cmbVehicleCondition, MockVehicleCatalog.VehicleConditions);
-
-                PopulateComboWithPrompt(cmbFuelType, MockVehicleCatalog.FuelTypes);
-                PopulateComboWithPrompt(cmbTransmission, MockVehicleCatalog.Transmissions);
-
-                cmbDriveType.Items.Clear();
-                cmbDriveType.Items.AddRange(MockVehicleCatalog.DriveTypes);
-                cmbDriveType.SelectedIndex = cmbDriveType.Items.IndexOf("Belirtilmemiş");
-
-                PopulateComboWithPrompt(cmbHeavyDamage, MockVehicleCatalog.TriStateOptions);
-                PopulateComboWithPrompt(cmbExchange, MockVehicleCatalog.TriStateOptions);
-                PopulateComboWithPrompt(cmbWarranty, MockVehicleCatalog.TriStateOptions);
-
-                PopulateComboWithPrompt(cmbCity, MockVehicleCatalog.GetCities());
-                PopulateComboWithPrompt(cmbDistrict, new List<string>());
-
-                UpdateCharacterCounters();
-                RefreshPhotoGalleryUI();
-            }
-            finally
-            {
-                _isInitializing = false;
             }
         }
 
@@ -728,43 +561,6 @@ namespace Gaziden_VTYS_Proje
             return null;
         }
 
-        protected IEnumerable<string> GetAvailableBrandNames()
-        {
-            if (_listingStore != null && _listingStore.CatalogStore != null)
-            {
-                return _listingStore.CatalogStore
-                    .GetAvailableBrands(requireAvailableModel: true)
-                    .Select(b => b.Name)
-                    .ToList();
-            }
-
-            return MockVehicleCatalog.GetBrands();
-        }
-
-        protected IEnumerable<string> GetAvailableModelNames(string brandName)
-        {
-            if (string.IsNullOrWhiteSpace(brandName))
-            {
-                return new List<string>();
-            }
-
-            if (_listingStore != null && _listingStore.CatalogStore != null)
-            {
-                VehicleBrandModel brand = _listingStore.CatalogStore.FindBrandByName(brandName);
-                if (brand == null)
-                {
-                    return new List<string>();
-                }
-
-                return _listingStore.CatalogStore
-                    .GetAvailableModelsByBrandId(brand.Id)
-                    .Select(m => m.Name)
-                    .ToList();
-            }
-
-            return MockVehicleCatalog.GetModelsByBrand(brandName);
-        }
-
         private async void CmbBrand_SelectedIndexChanged(object sender, EventArgs e)
         {
             if (_isInitializing)
@@ -775,15 +571,8 @@ namespace Gaziden_VTYS_Proje
             _isDirty = true;
             ClearValidation();
 
-            if (_isPostgresMode)
-            {
-                int brandId = GetSelectedCatalogId(cmbBrand);
-                await LoadPostgresModelsForBrandAsync(brandId);
-                return;
-            }
-
-            string brand = GetSelectedValue(cmbBrand);
-            PopulateComboWithPrompt(cmbModel, GetAvailableModelNames(brand));
+            int brandId = GetSelectedCatalogId(cmbBrand);
+            await LoadPostgresModelsForBrandAsync(brandId);
         }
 
         protected async Task LoadPostgresModelsForBrandAsync(int brandId)
@@ -873,15 +662,8 @@ namespace Gaziden_VTYS_Proje
             _isDirty = true;
             ClearValidation();
 
-            if (_isPostgresMode)
-            {
-                int cityId = GetSelectedCatalogId(cmbCity);
-                await LoadPostgresDistrictsForCityAsync(cityId);
-                return;
-            }
-
-            string city = GetSelectedValue(cmbCity);
-            PopulateComboWithPrompt(cmbDistrict, MockVehicleCatalog.GetDistrictsByCity(city));
+            int cityId = GetSelectedCatalogId(cmbCity);
+            await LoadPostgresDistrictsForCityAsync(cityId);
         }
 
         protected async Task LoadPostgresDistrictsForCityAsync(int cityId)
@@ -1324,14 +1106,11 @@ namespace Gaziden_VTYS_Proje
 
         protected void SyncDraftFromInputs()
         {
-            if (_isPostgresMode)
-            {
-                _draft.CategoryId = GetSelectedCatalogId(cmbCategory);
-                _draft.BrandId = GetSelectedCatalogId(cmbBrand);
-                _draft.VehicleModelId = GetSelectedCatalogId(cmbModel);
-                _draft.CityId = GetSelectedCatalogId(cmbCity);
-                _draft.DistrictId = GetSelectedCatalogId(cmbDistrict);
-            }
+            _draft.CategoryId = GetSelectedCatalogId(cmbCategory);
+            _draft.BrandId = GetSelectedCatalogId(cmbBrand);
+            _draft.VehicleModelId = GetSelectedCatalogId(cmbModel);
+            _draft.CityId = GetSelectedCatalogId(cmbCity);
+            _draft.DistrictId = GetSelectedCatalogId(cmbDistrict);
 
             _draft.Category = GetSelectedValue(cmbCategory) ?? "Otomobil";
             _draft.Brand = GetSelectedValue(cmbBrand);
@@ -1822,60 +1601,6 @@ namespace Gaziden_VTYS_Proje
             return val.Value ? "Evet" : "Hayır";
         }
 
-        public bool PublishDraft(bool showConfirmationDialog = true)
-        {
-            if (_isPublished)
-            {
-                return false;
-            }
-
-            SyncDraftFromInputs();
-            if (!ValidateAllSteps())
-            {
-                return false;
-            }
-
-            if (_listingStore == null)
-            {
-                ShowValidation("Ortak ilan deposu bulunamadı.");
-                return false;
-            }
-
-            btnPublish.Enabled = false;
-            try
-            {
-                UserPreviewModel currentUser = _userStore != null ? _userStore.GetCurrentUser() : null;
-                string sellerName = currentUser != null ? currentUser.FullName : "Örnek Kullanıcı";
-                string sellerPhone = currentUser != null ? currentUser.Phone : "0500 000 99 00";
-
-                PublishedListing = _listingStore.AddFromDraft(
-                    _draft,
-                    sellerName,
-                    sellerPhone);
-
-                _isPublished = true;
-
-                if (showConfirmationDialog)
-                {
-                    MessageBox.Show(
-                        "İlanınız mevcut önizleme oturumuna eklendi. Kalıcı veri tabanı kaydı henüz etkin değildir.",
-                        "Gaziden - İlan Önizleme",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Information);
-                }
-
-                DialogResult = DialogResult.OK;
-                Close();
-                return true;
-            }
-            catch (Exception)
-            {
-                btnPublish.Enabled = true;
-                ShowValidation("İlan yayımlanırken beklenmeyen bir hata oluştu.");
-                return false;
-            }
-        }
-
         private void BtnPrevious_Click(object sender, EventArgs e)
         {
             GoToPreviousStep();
@@ -1888,13 +1613,7 @@ namespace Gaziden_VTYS_Proje
 
         private async void BtnPublish_Click(object sender, EventArgs e)
         {
-            if (_isPostgresMode)
-            {
-                await PublishDraftPostgresAsync(showConfirmationDialog: true);
-                return;
-            }
-
-            PublishDraft(showConfirmationDialog: true);
+            await PublishDraftPostgresAsync(showConfirmationDialog: true);
         }
 
         private async Task<bool> PublishDraftPostgresAsync(bool showConfirmationDialog)
@@ -2042,10 +1761,7 @@ namespace Gaziden_VTYS_Proje
                 _wizardCts = null;
             }
 
-            if (_isPostgresMode || !_isPublished)
-            {
-                _draft.DisposeAllPhotos();
-            }
+            _draft.DisposeAllPhotos();
 
             _stepFontActive.Dispose();
             _stepFontRegular.Dispose();

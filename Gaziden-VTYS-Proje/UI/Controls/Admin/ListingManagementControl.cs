@@ -7,7 +7,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.Security;
 using Gaziden_VTYS_Proje.Services;
@@ -47,13 +46,10 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
         }
 
         private readonly List<Bitmap> _rowThumbnails = new List<Bitmap>();
-        private PreviewAppContext _appContext;
-        private SessionContext _sessionContext;
         private AdminListingService _adminListingService;
         private CatalogService _catalogService;
         private AdminUserService _adminUserService;
         private SessionManager _sessionManager;
-        private bool _isPostgresMode;
         private bool _filterOptionsLoaded;
         private List<AdminListingItemModel> _currentItems = new List<AdminListingItemModel>();
         private CancellationTokenSource _loadCts;
@@ -123,14 +119,12 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             try
             {
                 cmbBrand.Items.Clear();
-                cmbBrand.Items.Add(AllOption);
-                foreach (string b in MockVehicleCatalog.GetBrands())
-                {
-                    cmbBrand.Items.Add(b);
-                }
+                cmbBrand.Items.Add(new FilterOptionItem(null, AllOption));
                 cmbBrand.SelectedIndex = 0;
 
-                UpdateModelOptions(null);
+                cmbModel.Items.Clear();
+                cmbModel.Items.Add(new FilterOptionItem(null, AllOption));
+                cmbModel.SelectedIndex = 0;
 
                 cmbSellerStatus.Items.Clear();
                 cmbSellerStatus.Items.Add(AllOption);
@@ -139,11 +133,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
                 cmbSellerStatus.SelectedIndex = 0;
 
                 cmbCity.Items.Clear();
-                cmbCity.Items.Add(AllOption);
-                foreach (string c in MockVehicleCatalog.GetCities())
-                {
-                    cmbCity.Items.Add(c);
-                }
+                cmbCity.Items.Add(new FilterOptionItem(null, AllOption));
                 cmbCity.SelectedIndex = 0;
 
                 cmbSort.Items.Clear();
@@ -163,34 +153,6 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             }
         }
 
-        private void UpdateModelOptions(string brand)
-        {
-            cmbModel.Items.Clear();
-            cmbModel.Items.Add(AllOption);
-            if (!string.IsNullOrWhiteSpace(brand) && !string.Equals(brand, AllOption, StringComparison.Ordinal))
-            {
-                if (_appContext != null && _appContext.CatalogStore != null)
-                {
-                    VehicleBrandModel b = _appContext.CatalogStore.FindBrandByName(brand);
-                    if (b != null)
-                    {
-                        foreach (VehicleModelEntry m in _appContext.CatalogStore.GetModelsByBrandId(b.Id))
-                        {
-                            cmbModel.Items.Add(m.Name);
-                        }
-                    }
-                }
-                else
-                {
-                    foreach (string m in MockVehicleCatalog.GetModelsByBrand(brand))
-                    {
-                        cmbModel.Items.Add(m);
-                    }
-                }
-            }
-            cmbModel.SelectedIndex = 0;
-        }
-
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
@@ -205,15 +167,9 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
                 return;
             }
 
-            if (_isPostgresMode)
+            if (_adminListingService != null)
             {
                 await RefreshPostgresAsync();
-                return;
-            }
-
-            if (_appContext != null)
-            {
-                RefreshData();
             }
         }
 
@@ -237,13 +193,8 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             _catalogService = catalogService;
             _adminUserService = adminUserService;
             _sessionManager = sessionManager;
-            _isPostgresMode = true;
             _filterOptionsLoaded = false;
-            _appContext = null;
-            _sessionContext = sessionManager.CurrentSession;
 
-            // PostgreSQL modunda MockVehicleCatalog seçeneklerini temizle; gerçek katalog verisi
-            // RefreshPostgresAsync sırasında PostgreSQL'den yüklenecektir.
             _isInitializing = true;
             try
             {
@@ -284,7 +235,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         public async Task RefreshPostgresAsync()
         {
-            if (!_isPostgresMode || _adminListingService == null || IsDisposed)
+            if (_adminListingService == null || IsDisposed)
             {
                 return;
             }
@@ -684,88 +635,6 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             await RefreshPostgresAsync();
         }
 
-        public void SetContext(PreviewAppContext appContext, SessionContext sessionContext)
-        {
-            _appContext = appContext;
-            _sessionContext = sessionContext;
-            if (!IsInDesignMode() && _appContext != null)
-            {
-                RefreshData();
-            }
-        }
-
-        public void RefreshData()
-        {
-            if (_appContext == null || _appContext.ListingStore == null)
-            {
-                return;
-            }
-
-            SyncBrandFilterFromCatalog();
-
-            string authError;
-            IReadOnlyList<ListingPreviewModel> allListings = _appContext.ListingStore.GetAllForAdmin(
-                _sessionContext,
-                _appContext.UserStore,
-                out authError);
-
-            int total = allListings.Count;
-            int active = allListings.Count(x => x.Status == ListingStatus.Active);
-            int inactive = allListings.Count(x => x.Status == ListingStatus.Inactive);
-            int sold = allListings.Count(x => x.Status == ListingStatus.Sold);
-            int restricted = allListings.Count(x => x.IsRestricted);
-            int visibleActive = allListings.Count(x => _appContext.ListingStore.IsListingVisible(x, _appContext.UserStore));
-
-            lblTotalListings.Text = total.ToString("N0", TrCulture);
-            lblActiveListings.Text = active.ToString("N0", TrCulture);
-            lblInactiveListings.Text = inactive.ToString("N0", TrCulture);
-            lblSoldListings.Text = sold.ToString("N0", TrCulture);
-            lblRestrictedListings.Text = restricted.ToString("N0", TrCulture);
-            lblVisibleActiveHint.Text = string.Format(TrCulture, "Normal kullanıcılara görünür aktif ilan: {0}", visibleActive);
-
-            btnAll.Text = string.Format(TrCulture, "Tüm İlanlar ({0})", total);
-            btnActive.Text = string.Format(TrCulture, "Aktif ({0})", active);
-            btnInactive.Text = string.Format(TrCulture, "Pasif ({0})", inactive);
-            btnSold.Text = string.Format(TrCulture, "Satıldı ({0})", sold);
-            btnRestricted.Text = string.Format(TrCulture, "Yönetici Kısıtlamalı ({0})", restricted);
-
-            ApplyFiltersAndRender(allListings);
-        }
-
-        private void SyncBrandFilterFromCatalog()
-        {
-            if (_appContext == null || _appContext.CatalogStore == null)
-            {
-                return;
-            }
-
-            string prevBrand = cmbBrand.SelectedItem as string;
-            string prevModel = cmbModel.SelectedItem as string;
-
-            _isInitializing = true;
-            try
-            {
-                StringComparer cmp = StringComparer.Create(TrCulture, true);
-                cmbBrand.Items.Clear();
-                cmbBrand.Items.Add(AllOption);
-                foreach (VehicleBrandModel b in _appContext.CatalogStore.GetAllBrands().OrderBy(x => x.Name, cmp))
-                {
-                    cmbBrand.Items.Add(b.Name);
-                }
-
-                int bIdx = !string.IsNullOrEmpty(prevBrand) ? cmbBrand.Items.IndexOf(prevBrand) : 0;
-                cmbBrand.SelectedIndex = bIdx >= 0 ? bIdx : 0;
-
-                UpdateModelOptions(cmbBrand.SelectedItem as string);
-                int mIdx = !string.IsNullOrEmpty(prevModel) ? cmbModel.Items.IndexOf(prevModel) : 0;
-                cmbModel.SelectedIndex = mIdx >= 0 ? mIdx : 0;
-            }
-            finally
-            {
-                _isInitializing = false;
-            }
-        }
-
         public void ClearFilters()
         {
             _isInitializing = true;
@@ -774,16 +643,9 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
                 _selectedTab = TabMode.All;
                 txtSearch.Text = string.Empty;
                 cmbBrand.SelectedIndex = 0;
-                if (_isPostgresMode)
-                {
-                    cmbModel.Items.Clear();
-                    cmbModel.Items.Add(new FilterOptionItem(null, AllOption));
-                    cmbModel.SelectedIndex = 0;
-                }
-                else
-                {
-                    UpdateModelOptions(null);
-                }
+                cmbModel.Items.Clear();
+                cmbModel.Items.Add(new FilterOptionItem(null, AllOption));
+                cmbModel.SelectedIndex = 0;
                 cmbSellerStatus.SelectedIndex = 0;
                 cmbCity.SelectedIndex = 0;
                 nudMinPrice.Value = 0;
@@ -799,214 +661,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             }
 
             UpdateTabVisuals();
-            if (_isPostgresMode)
-            {
-                TriggerPostgresRefreshAsync();
-            }
-            else
-            {
-                RefreshData();
-            }
-        }
-
-        private void ApplyFiltersAndRender(IReadOnlyList<ListingPreviewModel> allListings)
-        {
-            lblFilterError.Text = string.Empty;
-
-            if (nudMinPrice.Value > 0 && nudMaxPrice.Value > 0 && nudMinPrice.Value > nudMaxPrice.Value)
-            {
-                lblFilterError.Text = "Minimum fiyat maksimum fiyattan büyük olamaz.";
-                return;
-            }
-
-            if (dtpStartDate.Checked && dtpEndDate.Checked && dtpStartDate.Value.Date > dtpEndDate.Value.Date)
-            {
-                lblFilterError.Text = "Başlangıç tarihi bitiş tarihinden sonra olamaz.";
-                return;
-            }
-
-            IEnumerable<ListingPreviewModel> query = allListings;
-
-            // Durum sekmesi
-            switch (_selectedTab)
-            {
-                case TabMode.Active:
-                    query = query.Where(x => x.Status == ListingStatus.Active);
-                    break;
-                case TabMode.Inactive:
-                    query = query.Where(x => x.Status == ListingStatus.Inactive);
-                    break;
-                case TabMode.Sold:
-                    query = query.Where(x => x.Status == ListingStatus.Sold);
-                    break;
-                case TabMode.Restricted:
-                    query = query.Where(x => x.IsRestricted);
-                    break;
-            }
-
-            // Genel arama (ilan no, başlık, marka, model, satıcı adı, satıcı ID, satıcı e-posta)
-            string search = (txtSearch.Text ?? string.Empty).Trim();
-            if (!string.IsNullOrEmpty(search))
-            {
-                CompareInfo compare = TrCulture.CompareInfo;
-                string cleanId = search.TrimStart('#');
-
-                query = query.Where(item =>
-                {
-                    UserPreviewModel seller = ResolveSeller(item.OwnerId);
-                    string sellerName = ResolveSellerDisplayName(item);
-                    string sellerEmail = seller != null ? (seller.Email ?? string.Empty) : string.Empty;
-
-                    return item.Id.ToString(TrCulture).IndexOf(cleanId, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                           item.OwnerId.ToString(TrCulture).IndexOf(cleanId, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                           compare.IndexOf(item.Title ?? string.Empty, search, CompareOptions.IgnoreCase) >= 0 ||
-                           compare.IndexOf(item.Brand ?? string.Empty, search, CompareOptions.IgnoreCase) >= 0 ||
-                           compare.IndexOf(item.Model ?? string.Empty, search, CompareOptions.IgnoreCase) >= 0 ||
-                           compare.IndexOf(sellerName, search, CompareOptions.IgnoreCase) >= 0 ||
-                           compare.IndexOf(sellerEmail, search, CompareOptions.IgnoreCase) >= 0;
-                });
-            }
-
-            string selectedBrand = cmbBrand.SelectedItem as string;
-            if (!string.IsNullOrEmpty(selectedBrand) && selectedBrand != AllOption)
-            {
-                query = query.Where(x => string.Equals(x.Brand, selectedBrand, StringComparison.OrdinalIgnoreCase));
-            }
-
-            string selectedModel = cmbModel.SelectedItem as string;
-            if (!string.IsNullOrEmpty(selectedModel) && selectedModel != AllOption)
-            {
-                query = query.Where(x => string.Equals(x.Model, selectedModel, StringComparison.OrdinalIgnoreCase));
-            }
-
-            if (cmbSellerStatus.SelectedIndex == 1)
-            {
-                query = query.Where(x => _appContext.UserStore == null || _appContext.UserStore.IsUserActive(x.OwnerId));
-            }
-            else if (cmbSellerStatus.SelectedIndex == 2)
-            {
-                query = query.Where(x => _appContext.UserStore != null && !_appContext.UserStore.IsUserActive(x.OwnerId));
-            }
-
-            string selectedCity = cmbCity.SelectedItem as string;
-            if (!string.IsNullOrEmpty(selectedCity) && selectedCity != AllOption)
-            {
-                query = query.Where(x => string.Equals(x.City, selectedCity, StringComparison.OrdinalIgnoreCase));
-            }
-
-            if (nudMinPrice.Value > 0)
-            {
-                decimal minP = nudMinPrice.Value;
-                query = query.Where(x => x.Price >= minP);
-            }
-
-            if (nudMaxPrice.Value > 0)
-            {
-                decimal maxP = nudMaxPrice.Value;
-                query = query.Where(x => x.Price <= maxP);
-            }
-
-            if (dtpStartDate.Checked)
-            {
-                DateTime start = dtpStartDate.Value.Date;
-                query = query.Where(x => x.ListingDate.Date >= start);
-            }
-
-            if (dtpEndDate.Checked)
-            {
-                DateTime end = dtpEndDate.Value.Date;
-                query = query.Where(x => x.ListingDate.Date <= end);
-            }
-
-            List<ListingPreviewModel> sorted = ApplySorting(query).ToList();
-            lblResultCount.Text = string.Format(TrCulture, "{0} ilan bulundu", sorted.Count);
-
-            if (sorted.Count == 0)
-            {
-                dgvListings.Rows.Clear();
-                DisposeRowThumbnails();
-                dgvListings.Visible = false;
-                pnlEmptyState.Visible = true;
-                lblEmptyTitle.Text = allListings.Count == 0
-                    ? "Platformda henüz ilan bulunmuyor."
-                    : "Arama kriterlerinize uygun ilan bulunamadı.";
-                btnEmptyClear.Visible = allListings.Count > 0;
-                btnEmptyClear.Left = Math.Max(16, (pnlEmptyState.Width - btnEmptyClear.Width) / 2);
-                return;
-            }
-
-            pnlEmptyState.Visible = false;
-            dgvListings.Visible = true;
-            PopulateGrid(sorted);
-        }
-
-        private IEnumerable<ListingPreviewModel> ApplySorting(IEnumerable<ListingPreviewModel> source)
-        {
-            string sort = cmbSort.SelectedItem as string;
-            switch (sort)
-            {
-                case "En Eski İlanlar":
-                    return source.OrderBy(x => x.ListingDate).ThenBy(x => x.Id);
-                case "Fiyat Artan":
-                    return source.OrderBy(x => x.Price).ThenByDescending(x => x.ListingDate);
-                case "Fiyat Azalan":
-                    return source.OrderByDescending(x => x.Price).ThenByDescending(x => x.ListingDate);
-                case "Model Yılı Artan":
-                    return source.OrderBy(x => x.ModelYear).ThenByDescending(x => x.ListingDate);
-                case "Model Yılı Azalan":
-                    return source.OrderByDescending(x => x.ModelYear).ThenByDescending(x => x.ListingDate);
-                case "Kilometre Artan":
-                    return source.OrderBy(x => x.Mileage).ThenByDescending(x => x.ListingDate);
-                case "Kilometre Azalan":
-                    return source.OrderByDescending(x => x.Mileage).ThenByDescending(x => x.ListingDate);
-                default:
-                    return source.OrderByDescending(x => x.ListingDate).ThenByDescending(x => x.Id);
-            }
-        }
-
-        private void PopulateGrid(List<ListingPreviewModel> listings)
-        {
-            dgvListings.Rows.Clear();
-            DisposeRowThumbnails();
-
-            foreach (ListingPreviewModel item in listings)
-            {
-                Bitmap thumb = CreateRowThumbnail(item);
-                _rowThumbnails.Add(thumb);
-
-                string infoText = string.Format(
-                    TrCulture,
-                    "{0} ({1} {2}, {3})",
-                    item.Title ?? string.Empty,
-                    item.Brand ?? string.Empty,
-                    item.Model ?? string.Empty,
-                    item.ModelYear);
-
-                string sellerName = ResolveSellerDisplayName(item);
-                string sellerCol = string.Format(TrCulture, "{0} (#{1})", sellerName, item.OwnerId);
-                string modText = item.IsRestricted
-                    ? ("Kısıtlı: " + (item.ModerationReason ?? string.Empty))
-                    : "Normal";
-
-                int rowIdx = dgvListings.Rows.Add(
-                    thumb,
-                    "#" + item.Id.ToString(TrCulture),
-                    infoText,
-                    sellerCol,
-                    string.Format(TrCulture, "{0:N0} TL", item.Price),
-                    item.ListingDate.ToString("dd.MM.yyyy", TrCulture),
-                    item.Status.ToTurkishText(),
-                    modText);
-
-                dgvListings.Rows[rowIdx].Tag = item.Id;
-            }
-
-            dgvListings.ClearSelection();
-        }
-
-        private static Bitmap CreateRowThumbnail(ListingPreviewModel listing)
-        {
-            return CreateRowThumbnail(listing.CoverImage, listing.Model, listing.Id);
+            TriggerPostgresRefreshAsync();
         }
 
         private static Bitmap CreateRowThumbnail(Image coverImage, string modelName, int listingId)
@@ -1038,36 +693,6 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             _rowThumbnails.Clear();
         }
 
-        private UserPreviewModel ResolveSeller(int ownerId)
-        {
-            if (_appContext == null || _appContext.UserStore == null || ownerId <= 0)
-            {
-                return null;
-            }
-
-            return _appContext.UserStore.GetById(ownerId);
-        }
-
-        private string ResolveSellerDisplayName(ListingPreviewModel listing)
-        {
-            UserPreviewModel user = ResolveSeller(listing.OwnerId);
-            if (user != null && !string.IsNullOrWhiteSpace(user.FullName))
-            {
-                return user.FullName;
-            }
-
-            if (_appContext != null && _appContext.ListingStore != null)
-            {
-                ListingDetailModel detail = _appContext.ListingStore.GetDetailById(listing.Id);
-                if (detail != null && !string.IsNullOrWhiteSpace(detail.SellerName))
-                {
-                    return detail.SellerName;
-                }
-            }
-
-            return "Bilinmeyen Satıcı";
-        }
-
         private void UpdateTabVisuals()
         {
             StyleTab(btnAll, _selectedTab == TabMode.All);
@@ -1097,14 +722,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             else if (sender == btnRestricted) _selectedTab = TabMode.Restricted;
 
             UpdateTabVisuals();
-            if (_isPostgresMode)
-            {
-                TriggerPostgresRefreshAsync();
-            }
-            else
-            {
-                RefreshData();
-            }
+            TriggerPostgresRefreshAsync();
         }
 
         private bool TryGetRowListingId(int rowIndex, out int listingId)
@@ -1126,278 +744,125 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         private void ShowActionsMenuForListing(int listingId, Point loc)
         {
-            if (_isPostgresMode)
-            {
-                AdminListingItemModel item = FindCurrentPostgresItem(listingId);
-                if (item == null)
-                {
-                    return;
-                }
-
-                _contextListingId = listingId;
-                bool isSoldPg = item.Status == ListingStatus.Sold;
-                bool isRestrictedPg = item.IsRestricted;
-
-                miEdit.Enabled = !isSoldPg;
-                miRestrict.Visible = !isRestrictedPg && !isSoldPg;
-                miRemoveRestriction.Visible = isRestrictedPg;
-
-                cmsListingActions.Show(dgvListings, loc);
-                return;
-            }
-
-            if (_appContext == null)
-            {
-                return;
-            }
-
-            ListingPreviewModel listing = _appContext.ListingStore.GetById(listingId);
-            if (listing == null)
+            AdminListingItemModel item = FindCurrentPostgresItem(listingId);
+            if (item == null)
             {
                 return;
             }
 
             _contextListingId = listingId;
-            bool isSold = listing.Status == ListingStatus.Sold;
-            bool isRestricted = listing.IsRestricted;
+            bool isSoldPg = item.Status == ListingStatus.Sold;
+            bool isRestrictedPg = item.IsRestricted;
 
-            miEdit.Enabled = !isSold;
-            miRestrict.Visible = !isRestricted && !isSold;
-            miRemoveRestriction.Visible = isRestricted;
+            miEdit.Enabled = !isSoldPg;
+            miRestrict.Visible = !isRestrictedPg && !isSoldPg;
+            miRemoveRestriction.Visible = isRestrictedPg;
 
             cmsListingActions.Show(dgvListings, loc);
         }
 
         public void OpenListingDetail(int listingId)
         {
-            if (_isModalOpen)
+            if (_isModalOpen || _adminListingService == null || _sessionManager == null)
             {
-                return;
-            }
-
-            if (_isPostgresMode)
-            {
-                if (_adminListingService == null || _sessionManager == null)
-                {
-                    return;
-                }
-
-                _isModalOpen = true;
-                bool invalidated = false;
-                try
-                {
-                    using (ListingDetailForm form = new ListingDetailForm(_adminListingService, _sessionManager, listingId))
-                    {
-                        form.ShowDialog(FindForm());
-                        invalidated = form.SessionInvalidated;
-                    }
-                }
-                finally
-                {
-                    _isModalOpen = false;
-                }
-
-                if (invalidated)
-                {
-                    RaiseSessionInvalidated(null);
-                }
-                return;
-            }
-
-            if (_appContext == null)
-            {
-                return;
-            }
-
-            ListingDetailModel detail = _appContext.ListingStore.GetDetailById(listingId);
-            if (detail == null)
-            {
-                MessageBox.Show("İlan bulunamadı.", "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
             _isModalOpen = true;
+            bool invalidated = false;
             try
             {
-                using (ListingDetailForm form = new ListingDetailForm(
-                    detail,
-                    _appContext.FavoriteStore,
-                    _sessionContext != null ? _sessionContext.UserId : 0,
-                    _appContext.UserStore,
-                    _sessionContext))
+                using (ListingDetailForm form = new ListingDetailForm(_adminListingService, _sessionManager, listingId))
                 {
                     form.ShowDialog(FindForm());
+                    invalidated = form.SessionInvalidated;
                 }
             }
             finally
             {
                 _isModalOpen = false;
+            }
+
+            if (invalidated)
+            {
+                RaiseSessionInvalidated(null);
             }
         }
 
         public void OpenEditListing(int listingId)
         {
-            if (_isModalOpen)
+            if (_isModalOpen || _adminListingService == null || _catalogService == null || _sessionManager == null)
             {
                 return;
             }
 
-            if (_isPostgresMode)
+            AdminListingItemModel item = FindCurrentPostgresItem(listingId);
+            if (item != null && item.Status == ListingStatus.Sold)
             {
-                if (_adminListingService == null || _catalogService == null || _sessionManager == null)
-                {
-                    return;
-                }
-
-                AdminListingItemModel item = FindCurrentPostgresItem(listingId);
-                if (item != null && item.Status == ListingStatus.Sold)
-                {
-                    MessageBox.Show(FindForm(), "Satıldı durumundaki ilanlar düzenlenemez.", "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    return;
-                }
-
-                _isModalOpen = true;
-                bool saved = false;
-                bool invalidated = false;
-                try
-                {
-                    using (EditListingForm form = new EditListingForm(_catalogService, _adminListingService, _sessionManager, listingId))
-                    {
-                        if (form.ShowDialog(FindForm()) == DialogResult.OK)
-                        {
-                            saved = true;
-                        }
-                        invalidated = form.SessionInvalidated;
-                    }
-                }
-                finally
-                {
-                    _isModalOpen = false;
-                }
-
-                if (invalidated)
-                {
-                    RaiseSessionInvalidated(null);
-                }
-                else if (saved)
-                {
-                    TriggerPostgresRefreshAsync();
-                }
-                return;
-            }
-
-            if (_appContext == null)
-            {
-                return;
-            }
-
-            string err;
-            if (!_appContext.ListingStore.CanEditByAdmin(listingId, _sessionContext, _appContext.UserStore, out err))
-            {
-                MessageBox.Show(err ?? "Bu ilan düzenlenemez.", "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(FindForm(), "Satıldı durumundaki ilanlar düzenlenemez.", "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
             _isModalOpen = true;
+            bool saved = false;
+            bool invalidated = false;
             try
             {
-                using (EditListingForm form = new EditListingForm(_appContext.ListingStore, _appContext.UserStore, _sessionContext, listingId))
+                using (EditListingForm form = new EditListingForm(_catalogService, _adminListingService, _sessionManager, listingId))
                 {
-                    if (!form.LoadedSuccessfully)
-                    {
-                        return;
-                    }
-
                     if (form.ShowDialog(FindForm()) == DialogResult.OK)
                     {
-                        RefreshData();
+                        saved = true;
                     }
+                    invalidated = form.SessionInvalidated;
                 }
             }
             finally
             {
                 _isModalOpen = false;
+            }
+
+            if (invalidated)
+            {
+                RaiseSessionInvalidated(null);
+            }
+            else if (saved)
+            {
+                TriggerPostgresRefreshAsync();
             }
         }
 
         public void OpenSellerDetail(int listingId)
         {
-            if (_isModalOpen)
+            if (_isModalOpen || _adminUserService == null || _sessionManager == null)
             {
                 return;
             }
 
-            if (_isPostgresMode)
+            AdminListingItemModel item = FindCurrentPostgresItem(listingId);
+            if (item == null || item.OwnerId <= 0)
             {
-                if (_adminUserService == null || _sessionManager == null)
-                {
-                    return;
-                }
-
-                AdminListingItemModel item = FindCurrentPostgresItem(listingId);
-                if (item == null || item.OwnerId <= 0)
-                {
-                    return;
-                }
-
-                _isModalOpen = true;
-                bool invalidated = false;
-                try
-                {
-                    using (UserDetailForm form = new UserDetailForm(_adminUserService, _sessionManager, item.OwnerId))
-                    {
-                        form.ShowDialog(FindForm());
-                        invalidated = form.SessionInvalidated;
-                    }
-                }
-                finally
-                {
-                    _isModalOpen = false;
-                }
-
-                if (invalidated)
-                {
-                    RaiseSessionInvalidated(null);
-                }
-                return;
-            }
-
-            if (_appContext == null)
-            {
-                return;
-            }
-
-            ListingPreviewModel listing = _appContext.ListingStore.GetById(listingId);
-            if (listing == null)
-            {
-                return;
-            }
-
-            UserPreviewModel seller = ResolveSeller(listing.OwnerId);
-            if (seller == null)
-            {
-                MessageBox.Show(
-                    string.Format(TrCulture, "Satıcı kaydı (#{0}) ortak kullanıcı koleksiyonunda bulunamadı (veri tutarsızlığı).", listing.OwnerId),
-                    "Gaziden - Satıcı Bulunamadı",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning);
                 return;
             }
 
             _isModalOpen = true;
+            bool invalidated = false;
             try
             {
-                using (UserDetailForm form = new UserDetailForm(_appContext, seller.Id))
+                using (UserDetailForm form = new UserDetailForm(_adminUserService, _sessionManager, item.OwnerId))
                 {
-                    if (form.LoadedSuccessfully)
-                    {
-                        form.ShowDialog(FindForm());
-                    }
+                    form.ShowDialog(FindForm());
+                    invalidated = form.SessionInvalidated;
                 }
             }
             finally
             {
                 _isModalOpen = false;
+            }
+
+            if (invalidated)
+            {
+                RaiseSessionInvalidated(null);
             }
         }
 
@@ -1423,115 +888,71 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
                 return;
             }
 
-            if (_isPostgresMode)
-            {
-                AdminListingItemModel item = FindCurrentPostgresItem(_contextListingId);
-                if (item == null || _adminListingService == null)
-                {
-                    return;
-                }
-
-                if (item.Status == ListingStatus.Sold)
-                {
-                    MessageBox.Show(FindForm(), "Satıldı durumundaki ilanlara yönetici kısıtlaması uygulanamaz.", "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    return;
-                }
-
-                string selectedReason = null;
-                string note = null;
-                _isModalOpen = true;
-                try
-                {
-                    using (ListingModerationForm form = new ListingModerationForm(item.ToPreviewForModeration(), item.SellerName))
-                    {
-                        if (form.ShowDialog(FindForm()) != DialogResult.OK)
-                        {
-                            return;
-                        }
-
-                        selectedReason = form.SelectedReason;
-                        note = form.ModerationNote;
-                    }
-                }
-                finally
-                {
-                    _isModalOpen = false;
-                }
-
-                _isMutating = true;
-                UseWaitCursor = true;
-                AdminModerationMutationResult result;
-                try
-                {
-                    result = await _adminListingService.RestrictListingAsync(item.ListingId, selectedReason, note);
-                }
-                finally
-                {
-                    _isMutating = false;
-                    if (!IsDisposed) UseWaitCursor = false;
-                }
-
-                if (IsDisposed) return;
-
-                if (result.SessionInvalidated)
-                {
-                    RaiseSessionInvalidated(result.ErrorMessage);
-                    return;
-                }
-
-                if (!result.IsSuccess)
-                {
-                    MessageBox.Show(FindForm(), result.ErrorMessage ?? "Moderasyon kısıtlaması uygulanamadı.", "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    if (result.IsCommitOutcomeUncertain)
-                    {
-                        await RefreshPostgresAsync();
-                    }
-                    return;
-                }
-
-                await RefreshPostgresAsync();
-                return;
-            }
-
-            if (_appContext == null)
+            AdminListingItemModel item = FindCurrentPostgresItem(_contextListingId);
+            if (item == null || _adminListingService == null)
             {
                 return;
             }
 
-            ListingPreviewModel listing = _appContext.ListingStore.GetById(_contextListingId);
-            if (listing == null)
+            if (item.Status == ListingStatus.Sold)
             {
+                MessageBox.Show(FindForm(), "Satıldı durumundaki ilanlara yönetici kısıtlaması uygulanamaz.", "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
+            string selectedReason = null;
+            string note = null;
             _isModalOpen = true;
             try
             {
-                using (ListingModerationForm form = new ListingModerationForm(listing, ResolveSellerDisplayName(listing)))
+                using (ListingModerationForm form = new ListingModerationForm(item.ToPreviewForModeration(), item.SellerName))
                 {
-                    if (form.ShowDialog(FindForm()) == DialogResult.OK)
+                    if (form.ShowDialog(FindForm()) != DialogResult.OK)
                     {
-                        string err;
-                        if (!_appContext.ListingStore.RestrictListing(
-                            _contextListingId,
-                            _sessionContext,
-                            _appContext.UserStore,
-                            form.SelectedReason,
-                            form.ModerationNote,
-                            out err))
-                        {
-                            MessageBox.Show(err ?? "Moderasyon kısıtlaması uygulanamadı.", "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                            return;
-                        }
-
-                        RefreshData();
+                        return;
                     }
+
+                    selectedReason = form.SelectedReason;
+                    note = form.ModerationNote;
                 }
             }
             finally
             {
                 _isModalOpen = false;
             }
+
+            _isMutating = true;
+            UseWaitCursor = true;
+            AdminModerationMutationResult result;
+            try
+            {
+                result = await _adminListingService.RestrictListingAsync(item.ListingId, selectedReason, note);
+            }
+            finally
+            {
+                _isMutating = false;
+                if (!IsDisposed) UseWaitCursor = false;
+            }
+
+            if (IsDisposed) return;
+
+            if (result.SessionInvalidated)
+            {
+                RaiseSessionInvalidated(result.ErrorMessage);
+                return;
+            }
+
+            if (!result.IsSuccess)
+            {
+                MessageBox.Show(FindForm(), result.ErrorMessage ?? "Moderasyon kısıtlaması uygulanamadı.", "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (result.IsCommitOutcomeUncertain)
+                {
+                    await RefreshPostgresAsync();
+                }
+                return;
+            }
+
+            await RefreshPostgresAsync();
         }
 
         private async void MiRemoveRestriction_Click(object sender, EventArgs e)
@@ -1541,91 +962,56 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
                 return;
             }
 
-            if (_isPostgresMode)
-            {
-                AdminListingItemModel item = FindCurrentPostgresItem(_contextListingId);
-                if (item == null || _adminListingService == null)
-                {
-                    return;
-                }
-
-                string msgPg = string.Format(
-                    TrCulture,
-                    "#{0} numaralı ilan üzerindeki yönetici kısıtlamasını kaldırmak istiyor musunuz?\n\nMevcut Moderasyon Nedeni: {1}\nMevcut İlan Durumu ({2}) korunacaktır.",
-                    item.ListingId,
-                    string.IsNullOrWhiteSpace(item.ModerationReason) ? "Belirtilmemiş" : item.ModerationReason,
-                    item.Status.ToTurkishText());
-
-                if (MessageBox.Show(FindForm(), msgPg, "Gaziden - Kısıtlamayı Kaldır", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-                {
-                    return;
-                }
-
-                _isMutating = true;
-                UseWaitCursor = true;
-                AdminModerationMutationResult result;
-                try
-                {
-                    result = await _adminListingService.RemoveListingRestrictionAsync(item.ListingId, null);
-                }
-                finally
-                {
-                    _isMutating = false;
-                    if (!IsDisposed) UseWaitCursor = false;
-                }
-
-                if (IsDisposed) return;
-
-                if (result.SessionInvalidated)
-                {
-                    RaiseSessionInvalidated(result.ErrorMessage);
-                    return;
-                }
-
-                if (!result.IsSuccess)
-                {
-                    MessageBox.Show(FindForm(), result.ErrorMessage ?? "Kısıtlama kaldırılamadı.", "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    if (result.IsCommitOutcomeUncertain)
-                    {
-                        await RefreshPostgresAsync();
-                    }
-                    return;
-                }
-
-                await RefreshPostgresAsync();
-                return;
-            }
-
-            if (_appContext == null)
+            AdminListingItemModel item = FindCurrentPostgresItem(_contextListingId);
+            if (item == null || _adminListingService == null)
             {
                 return;
             }
 
-            ListingPreviewModel listing = _appContext.ListingStore.GetById(_contextListingId);
-            if (listing == null)
-            {
-                return;
-            }
-
-            string msg = string.Format(
+            string msgPg = string.Format(
                 TrCulture,
-                "#{0} numaralı ilan üzerindeki yönetici kısıtlamasını kaldırmak istiyor musunuz?\n\nMevcut Moderasyon Nedeni: {1}",
-                listing.Id,
-                string.IsNullOrWhiteSpace(listing.ModerationReason) ? "Belirtilmemiş" : listing.ModerationReason);
+                "#{0} numaralı ilan üzerindeki yönetici kısıtlamasını kaldırmak istiyor musunuz?\n\nMevcut Moderasyon Nedeni: {1}\nMevcut İlan Durumu ({2}) korunacaktır.",
+                item.ListingId,
+                string.IsNullOrWhiteSpace(item.ModerationReason) ? "Belirtilmemiş" : item.ModerationReason,
+                item.Status.ToTurkishText());
 
-            if (MessageBox.Show(msg, "Gaziden - Kısıtlamayı Kaldır", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            if (MessageBox.Show(FindForm(), msgPg, "Gaziden - Kısıtlamayı Kaldır", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             {
                 return;
             }
 
-            string err;
-            if (!_appContext.ListingStore.RemoveRestriction(_contextListingId, _sessionContext, _appContext.UserStore, out err))
+            _isMutating = true;
+            UseWaitCursor = true;
+            AdminModerationMutationResult result;
+            try
             {
-                MessageBox.Show(err ?? "Kısıtlama kaldırılamadı.", "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                result = await _adminListingService.RemoveListingRestrictionAsync(item.ListingId, null);
+            }
+            finally
+            {
+                _isMutating = false;
+                if (!IsDisposed) UseWaitCursor = false;
+            }
+
+            if (IsDisposed) return;
+
+            if (result.SessionInvalidated)
+            {
+                RaiseSessionInvalidated(result.ErrorMessage);
                 return;
             }
 
-            RefreshData();
+            if (!result.IsSuccess)
+            {
+                MessageBox.Show(FindForm(), result.ErrorMessage ?? "Kısıtlama kaldırılamadı.", "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (result.IsCommitOutcomeUncertain)
+                {
+                    await RefreshPostgresAsync();
+                }
+                return;
+            }
+
+            await RefreshPostgresAsync();
         }
 
         private async void MiDelete_Click(object sender, EventArgs e)
@@ -1635,125 +1021,69 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
                 return;
             }
 
-            if (_isPostgresMode)
-            {
-                AdminListingItemModel item = FindCurrentPostgresItem(_contextListingId);
-                if (item == null || _adminListingService == null)
-                {
-                    return;
-                }
-
-                string msgPg = string.Format(
-                    TrCulture,
-                    "İlan No: #{0}\nBaşlık: {1}\nSatıcı: {2}\nDurum: {3}\nEtkilenecek Favori Kaydı: {4}\n\nBu ilan platformdan kalıcı olarak kaldırılacak ve ilgili favori, fotoğraf ve moderasyon geçmişi kayıtları temizlenecektir. İşlemi onaylıyor musunuz?",
-                    item.ListingId,
-                    item.Title ?? string.Empty,
-                    string.IsNullOrWhiteSpace(item.SellerName) ? "Bilinmeyen Satıcı" : item.SellerName,
-                    item.Status.ToTurkishText(),
-                    item.FavoriteCount);
-
-                if (MessageBox.Show(FindForm(), msgPg, "Gaziden - İlan Silme Onayı", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-                {
-                    return;
-                }
-
-                _isMutating = true;
-                UseWaitCursor = true;
-                ListingMutationResult result;
-                try
-                {
-                    result = await _adminListingService.DeleteListingAsync(item.ListingId);
-                }
-                finally
-                {
-                    _isMutating = false;
-                    if (!IsDisposed) UseWaitCursor = false;
-                }
-
-                if (IsDisposed) return;
-
-                if (result.SessionInvalidated)
-                {
-                    RaiseSessionInvalidated(result.ErrorMessage);
-                    return;
-                }
-
-                if (!result.IsSuccess)
-                {
-                    MessageBox.Show(FindForm(), result.ErrorMessage ?? "İlan silinemedi.", "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    if (result.IsCommitOutcomeUncertain)
-                    {
-                        await RefreshPostgresAsync();
-                    }
-                    return;
-                }
-
-                await RefreshPostgresAsync();
-                return;
-            }
-
-            if (_appContext == null)
+            AdminListingItemModel item = FindCurrentPostgresItem(_contextListingId);
+            if (item == null || _adminListingService == null)
             {
                 return;
             }
 
-            ListingPreviewModel listing = _appContext.ListingStore.GetById(_contextListingId);
-            if (listing == null)
-            {
-                return;
-            }
-
-            int affectedFavs = _appContext.FavoriteStore != null
-                ? _appContext.FavoriteStore.GetFavoriteCountByListingId(listing.Id)
-                : 0;
-
-            string msg = string.Format(
+            string msgPg = string.Format(
                 TrCulture,
-                "İlan No: #{0}\nBaşlık: {1}\nSatıcı: {2}\nDurum: {3}\nEtkilenecek Favori Kaydı: {4}\n\nBu ilan platformdan kaldırılacak ve ilgili favori kayıtları temizlenecektir. İşlemi onaylıyor musunuz?",
-                listing.Id,
-                listing.Title ?? string.Empty,
-                ResolveSellerDisplayName(listing),
-                listing.Status.ToTurkishText(),
-                affectedFavs);
+                "İlan No: #{0}\nBaşlık: {1}\nSatıcı: {2}\nDurum: {3}\nEtkilenecek Favori Kaydı: {4}\n\nBu ilan platformdan kalıcı olarak kaldırılacak ve ilgili favori, fotoğraf ve moderasyon geçmişi kayıtları temizlenecektir. İşlemi onaylıyor musunuz?",
+                item.ListingId,
+                item.Title ?? string.Empty,
+                string.IsNullOrWhiteSpace(item.SellerName) ? "Bilinmeyen Satıcı" : item.SellerName,
+                item.Status.ToTurkishText(),
+                item.FavoriteCount);
 
-            if (MessageBox.Show(msg, "Gaziden - İlan Silme Onayı", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            if (MessageBox.Show(FindForm(), msgPg, "Gaziden - İlan Silme Onayı", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             {
                 return;
             }
 
-            string err;
-            if (!_appContext.ListingStore.DeleteByAdmin(_contextListingId, _sessionContext, _appContext.UserStore, out err))
+            _isMutating = true;
+            UseWaitCursor = true;
+            ListingMutationResult result;
+            try
             {
-                MessageBox.Show(err ?? "İlan silinemedi.", "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                result = await _adminListingService.DeleteListingAsync(item.ListingId);
+            }
+            finally
+            {
+                _isMutating = false;
+                if (!IsDisposed) UseWaitCursor = false;
+            }
+
+            if (IsDisposed) return;
+
+            if (result.SessionInvalidated)
+            {
+                RaiseSessionInvalidated(result.ErrorMessage);
                 return;
             }
 
-            RefreshData();
+            if (!result.IsSuccess)
+            {
+                MessageBox.Show(FindForm(), result.ErrorMessage ?? "İlan silinemedi.", "Gaziden", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (result.IsCommitOutcomeUncertain)
+                {
+                    await RefreshPostgresAsync();
+                }
+                return;
+            }
+
+            await RefreshPostgresAsync();
         }
 
         private void BtnRefresh_Click(object sender, EventArgs e)
         {
-            if (_isPostgresMode)
-            {
-                _filterOptionsLoaded = false;
-                TriggerPostgresRefreshAsync();
-            }
-            else
-            {
-                RefreshData();
-            }
+            _filterOptionsLoaded = false;
+            TriggerPostgresRefreshAsync();
         }
 
         private void BtnFilter_Click(object sender, EventArgs e)
         {
-            if (_isPostgresMode)
-            {
-                TriggerPostgresRefreshAsync();
-            }
-            else
-            {
-                RefreshData();
-            }
+            TriggerPostgresRefreshAsync();
         }
 
         private void BtnClearFilters_Click(object sender, EventArgs e)
@@ -1768,42 +1098,19 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
                 return;
             }
 
-            if (_isPostgresMode)
+            int? brandId = GetSelectedFilterId(cmbBrand);
+            await LoadPostgresModelsForBrandAsync(brandId);
+            if (!IsDisposed)
             {
-                int? brandId = GetSelectedFilterId(cmbBrand);
-                await LoadPostgresModelsForBrandAsync(brandId);
-                if (!IsDisposed)
-                {
-                    await RefreshPostgresAsync();
-                }
-                return;
+                await RefreshPostgresAsync();
             }
-
-            _isInitializing = true;
-            try
-            {
-                UpdateModelOptions(cmbBrand.SelectedItem as string);
-            }
-            finally
-            {
-                _isInitializing = false;
-            }
-
-            RefreshData();
         }
 
         private void FilterControl_Changed(object sender, EventArgs e)
         {
             if (!_isInitializing)
             {
-                if (_isPostgresMode)
-                {
-                    TriggerPostgresRefreshAsync();
-                }
-                else
-                {
-                    RefreshData();
-                }
+                TriggerPostgresRefreshAsync();
             }
         }
 
@@ -1812,14 +1119,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             if (e.KeyCode == Keys.Enter)
             {
                 e.SuppressKeyPress = true;
-                if (_isPostgresMode)
-                {
-                    TriggerPostgresRefreshAsync();
-                }
-                else
-                {
-                    RefreshData();
-                }
+                TriggerPostgresRefreshAsync();
             }
         }
 

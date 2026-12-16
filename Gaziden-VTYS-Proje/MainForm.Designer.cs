@@ -1,4 +1,4 @@
-﻿namespace Gaziden_VTYS_Proje
+namespace Gaziden_VTYS_Proje
 {
     partial class MainForm
     {
@@ -434,7 +434,8 @@
             this.lblPreviewBadge.Name = "lblPreviewBadge";
             this.lblPreviewBadge.Size = new System.Drawing.Size(196, 24);
             this.lblPreviewBadge.TabIndex = 0;
-            this.lblPreviewBadge.Text = "Önizleme Modu (Örnek Veri)";
+            this.lblPreviewBadge.Text = "";
+            this.lblPreviewBadge.Visible = false;
             this.lblPreviewBadge.TextAlign = System.Drawing.ContentAlignment.MiddleCenter;
             // 
             // pnlSidebarDivider

@@ -3,7 +3,6 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.Security;
 using Gaziden_VTYS_Proje.Services;
@@ -15,12 +14,8 @@ namespace Gaziden_VTYS_Proje
     {
         private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
 
-        private readonly InMemoryVehicleCatalogStore _catalogStore;
-        private readonly InMemoryUserStore _userStore;
-        private readonly SessionContext _actingSession;
         private readonly AdminCatalogService _adminCatalogService;
         private readonly SessionManager _sessionManager;
-        private readonly bool _isPostgresMode;
         private readonly int? _editingBrandId;
         private CancellationTokenSource _cts;
         private bool _isSubmitting;
@@ -30,26 +25,24 @@ namespace Gaziden_VTYS_Proje
         public bool SessionInvalidated { get; private set; }
 
         public BrandEditorForm()
-            : this((InMemoryVehicleCatalogStore)null, null, null, null)
         {
+            InitializeComponent();
+            ApplyTheme();
         }
 
         public BrandEditorForm(
             AdminCatalogService adminCatalogService,
             SessionManager sessionManager,
             int? editingBrandId = null)
+            : this()
         {
             if (adminCatalogService == null) throw new ArgumentNullException("adminCatalogService");
             if (sessionManager == null) throw new ArgumentNullException("sessionManager");
 
             _adminCatalogService = adminCatalogService;
             _sessionManager = sessionManager;
-            _isPostgresMode = true;
             _editingBrandId = editingBrandId;
             LoadedSuccessfully = true;
-
-            InitializeComponent();
-            ApplyTheme();
 
             if (!_editingBrandId.HasValue)
             {
@@ -71,22 +64,6 @@ namespace Gaziden_VTYS_Proje
             FormClosing += BrandEditorForm_FormClosing;
         }
 
-        public BrandEditorForm(
-            InMemoryVehicleCatalogStore catalogStore,
-            InMemoryUserStore userStore,
-            SessionContext actingSession,
-            int? editingBrandId = null)
-        {
-            _catalogStore = catalogStore;
-            _userStore = userStore;
-            _actingSession = actingSession;
-            _editingBrandId = editingBrandId;
-
-            InitializeComponent();
-            ApplyTheme();
-            InitializeFormState();
-        }
-
         private void ApplyTheme()
         {
             BackColor = AppTheme.Surface;
@@ -102,80 +79,9 @@ namespace Gaziden_VTYS_Proje
             btnCancel.FlatAppearance.BorderColor = AppTheme.Border;
         }
 
-        private void InitializeFormState()
-        {
-            if (!_editingBrandId.HasValue)
-            {
-                Text = "Gaziden - Yeni Marka Ekle";
-                lblTitle.Text = "Yeni Marka Ekle";
-                lblBrandId.Text = "Marka No: Sistem tarafından otomatik atanır";
-                chkIsActive.Checked = true;
-                chkIsActive.Visible = true;
-                LoadedSuccessfully = true;
-                return;
-            }
-
-            if (_catalogStore == null)
-            {
-                LoadedSuccessfully = false;
-                return;
-            }
-
-            VehicleBrandModel existing = _catalogStore.GetBrandById(_editingBrandId.Value);
-            if (existing == null)
-            {
-                LoadedSuccessfully = false;
-                return;
-            }
-
-            Text = string.Format(TrCulture, "Gaziden - Marka Düzenle (#{0})", existing.Id);
-            lblTitle.Text = "Marka Düzenle";
-            lblBrandId.Text = string.Format(TrCulture, "Marka No: #{0}", existing.Id);
-            txtBrandName.Text = existing.Name ?? string.Empty;
-            chkIsActive.Checked = existing.IsActive;
-            chkIsActive.Enabled = false;
-            LoadedSuccessfully = true;
-        }
-
-        public bool SubmitSave()
-        {
-            lblValidation.Text = string.Empty;
-
-            if (_catalogStore == null || _actingSession == null)
-            {
-                lblValidation.Text = "Katalog veri sağlayıcısı başlatılmadı.";
-                return false;
-            }
-
-            string err;
-            if (!_editingBrandId.HasValue)
-            {
-                VehicleBrandModel created;
-                if (!_catalogStore.CreateBrand(_actingSession, _userStore, txtBrandName.Text, chkIsActive.Checked, out created, out err))
-                {
-                    lblValidation.Text = err ?? "Marka oluşturulamadı.";
-                    return false;
-                }
-
-                SavedBrand = created;
-                DialogResult = DialogResult.OK;
-                return true;
-            }
-
-            if (!_catalogStore.UpdateBrand(_actingSession, _userStore, _editingBrandId.Value, txtBrandName.Text, out err))
-            {
-                lblValidation.Text = err ?? "Marka güncellenemedi.";
-                return false;
-            }
-
-            SavedBrand = _catalogStore.GetBrandById(_editingBrandId.Value);
-            DialogResult = DialogResult.OK;
-            return true;
-        }
-
         private async void BrandEditorForm_Shown(object sender, EventArgs e)
         {
-            if (!_isPostgresMode || !_editingBrandId.HasValue)
+            if (_adminCatalogService == null || !_editingBrandId.HasValue)
             {
                 return;
             }
@@ -325,16 +231,7 @@ namespace Gaziden_VTYS_Proje
 
         private async void BtnSave_Click(object sender, EventArgs e)
         {
-            if (_isPostgresMode)
-            {
-                await SubmitSavePostgresAsync();
-                return;
-            }
-
-            if (SubmitSave())
-            {
-                Close();
-            }
+            await SubmitSavePostgresAsync();
         }
 
         private void BtnCancel_Click(object sender, EventArgs e)

@@ -317,4 +317,30 @@ Gaziden yönetici panelinin tamamı gerçek **PostgreSQL 18.1 (`gaziden_db`, `ga
 | **6.5.6** | `ReportsControl` (15/15 PostgreSQL rapor fonksiyonu + yerleşim düzeltmesi) | Canlı + Manuel PASS |
 | **6.5.7** | Toplu Admin regresyon (`test_admin_regression.ps1`, 7/7 PASS, eşzamanlılık, oturum ve 9/9 bütünlük) | Canlı + Çevrimdışı PASS |
 
-- Tüm standart kullanıcı (Faz 6.4) ve yönetici (Faz 6.5) ekranları gerçek PostgreSQL servisleri üzerinden çalışmaktadır; mevcut Mock sınıfları ve önizleme uyumluluğu korunmuştur.
+- Tüm standart kullanıcı (Faz 6.4) ve yönetici (Faz 6.5) ekranları gerçek PostgreSQL servisleri üzerinden çalışmaktadır.
+
+---
+
+## Faz 6.6 — Mock Temizliği ve Bütünleşik Doğrulama
+
+### 1. Kaldırılan Mock ve Önizleme Bileşenleri
+
+- **`Data/Mock/` dizini tamamen kaldırıldı (7 dosya):** `PreviewAppContext.cs`, `InMemoryUserStore.cs`, `InMemoryListingStore.cs`, `InMemoryVehicleCatalogStore.cs`, `InMemoryFavoriteStore.cs`, `MockListingDataProvider.cs`, `MockVehicleCatalog.cs`.
+- **`Services/Reports/` Mock rapor katmanı kaldırıldı (2 dosya):** `IReportService.cs`, `InMemoryReportService.cs`.
+- **Statik domain sabitleri ayrıştırıldı:** Yalnızca PostgreSQL `CHECK` kısıtlarına karşılık gelen sabit açılır liste seçenekleri (`BodyTypes`, `Colors`, `VehicleConditions`, `FuelTypes`, `Transmissions`, `DriveTypes`, `TriStateOptions`) `Models/VehicleDomainOptions.cs` sınıfına taşındı. Marka, model, kategori, şehir ve ilçe verileri yalnızca PostgreSQL `CatalogService` ve `AdminCatalogService` üzerinden okunmaktadır.
+- **UI ve Model temizliği:** `SessionContext.IsPreviewSession` ve önizleme oturumu fabrika metotları, `AdminDashboardStatistics.Compute`, tüm formlardaki/kontrollerdeki Mock constructor overload'ları, `_isPostgresMode` / `_appContext` / `InMemory*` dalları, `ShowPlannedModuleMessage` / `ShowPlannedFeatureInfo` geçici faz bildirimleri ve Designer'daki önizleme modu metinleri kaldırıldı.
+- **WinForms Designer uyumluluğu:** Tüm `Form` ve `UserControl` sınıflarında parametresiz constructor'lar (`InitializeComponent(); ApplyTheme();`) korunmuştur; çalışma zamanında tüm ekranlar yalnızca `AppServiceContainer` üzerinden PostgreSQL servisleriyle çalışır.
+
+### 2. Bütünleşik Tam Platform Regresyon Scripti
+
+Standart kullanıcı (`test_standard_user_regression.ps1`) ve Admin (`test_admin_regression.ps1`) regresyon paketleri tek bir pure 7-bit ASCII orchestration scripti altında birleştirildi:
+
+- `database/setup/test_full_regression.ps1` (`-Configuration Release -AllowWrite`)
+- `-AllowWrite` verilmediğinde yazma testleri atlanır ve süreç `ExitCode = 2` (PARTIAL) döndürür.
+
+### 3. Faz 6.6 Çevrimdışı Doğrulama Sonuçları
+
+- **Mock/InMemory referans taraması:** `0` eşleşme.
+- **Debug & Release MSBuild:** `0` hata, `0` uyarı.
+- **PowerShell 5.1 ASCII & Parser kontrolü:** `test_full_regression.ps1` `0` non-ASCII byte, `0` parser hatası.
+- **Canlı tam platform regresyonu (`test_full_regression.ps1 -Configuration Release -AllowWrite`):** Kullanıcı tarafından canlı PostgreSQL ortamında çalıştırılmayı beklemektedir.

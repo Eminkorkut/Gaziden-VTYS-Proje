@@ -3,7 +3,6 @@ using System.Drawing;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.Security;
 using Gaziden_VTYS_Proje.Services;
@@ -13,11 +12,8 @@ namespace Gaziden_VTYS_Proje
 {
     public partial class CreateUserForm : Form
     {
-        private readonly InMemoryUserStore _userStore;
-        private readonly SessionContext _actingSession;
         private readonly AdminUserService _adminUserService;
         private readonly SessionManager _sessionManager;
-        private readonly bool _isPostgresMode;
 
         private TextBox _txtPassword;
         private TextBox _txtConfirmPassword;
@@ -25,39 +21,25 @@ namespace Gaziden_VTYS_Proje
         private CancellationTokenSource _submitCts;
         private bool _isSubmitting;
 
-        public UserPreviewModel CreatedUser { get; private set; }
         public int CreatedUserId { get; private set; }
         public bool SessionInvalidated { get; private set; }
 
         public CreateUserForm()
-            : this((InMemoryUserStore)null, null)
         {
-        }
-
-        public CreateUserForm(InMemoryUserStore userStore, SessionContext actingSession)
-        {
-            _userStore = userStore;
-            _actingSession = actingSession;
-            _isPostgresMode = false;
-
             InitializeComponent();
             ApplyTheme();
             PopulateSelectors();
+            ConfigurePostgresPasswordFields();
         }
 
         public CreateUserForm(AdminUserService adminUserService, SessionManager sessionManager)
+            : this()
         {
             if (adminUserService == null) throw new ArgumentNullException("adminUserService");
             if (sessionManager == null) throw new ArgumentNullException("sessionManager");
 
             _adminUserService = adminUserService;
             _sessionManager = sessionManager;
-            _isPostgresMode = true;
-
-            InitializeComponent();
-            ApplyTheme();
-            PopulateSelectors();
-            ConfigurePostgresPasswordFields();
             FormClosing += CreateUserForm_FormClosing;
         }
 
@@ -159,58 +141,6 @@ namespace Gaziden_VTYS_Proje
             BrandVisualHelper.ApplyPlaceholder(txtLastName, "Örn. Yılmaz");
             BrandVisualHelper.ApplyPlaceholder(txtEmail, "ornek@example.com");
             BrandVisualHelper.ApplyPlaceholder(txtPhone, "05XX XXX XX XX");
-        }
-
-        public bool SubmitCreate(bool skipAdminConfirmation = false)
-        {
-            lblValidation.Text = string.Empty;
-
-            if (_userStore == null || _actingSession == null)
-            {
-                lblValidation.Text = "Kullanıcı veri sağlayıcısı başlatılmadı.";
-                return false;
-            }
-
-            UserRole selectedRole = cmbRole.SelectedIndex == 1 ? UserRole.Admin : UserRole.User;
-            UserStatus selectedStatus = cmbStatus.SelectedIndex == 1 ? UserStatus.Inactive : UserStatus.Active;
-
-            if (selectedRole == UserRole.Admin && !skipAdminConfirmation)
-            {
-                DialogResult confirm = MessageBox.Show(
-                    "Yeni kullanıcıyı Yönetici (Admin) rolüyle oluşturmak üzeresiniz. Devam etmek istiyor musunuz?",
-                    "Gaziden - Yönetici Rolü Onayı",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning,
-                    MessageBoxDefaultButton.Button2);
-
-                if (confirm != DialogResult.Yes)
-                {
-                    return false;
-                }
-            }
-
-            UserPreviewModel created;
-            string errorMessage;
-            bool ok = _userStore.CreateUser(
-                _actingSession,
-                txtFirstName.Text,
-                txtLastName.Text,
-                txtEmail.Text,
-                txtPhone.Text,
-                selectedRole,
-                selectedStatus,
-                out created,
-                out errorMessage);
-
-            if (!ok)
-            {
-                lblValidation.Text = errorMessage ?? "Kullanıcı oluşturulamadı.";
-                return false;
-            }
-
-            CreatedUser = created;
-            DialogResult = DialogResult.OK;
-            return true;
         }
 
         private async Task SubmitPostgresCreateAsync()
@@ -337,16 +267,7 @@ namespace Gaziden_VTYS_Proje
 
         private async void BtnSave_Click(object sender, EventArgs e)
         {
-            if (_isPostgresMode)
-            {
-                await SubmitPostgresCreateAsync();
-                return;
-            }
-
-            if (SubmitCreate(false))
-            {
-                Close();
-            }
+            await SubmitPostgresCreateAsync();
         }
 
         private void BtnCancel_Click(object sender, EventArgs e)

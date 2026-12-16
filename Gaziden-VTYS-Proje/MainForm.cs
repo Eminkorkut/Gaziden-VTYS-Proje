@@ -3,7 +3,6 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Globalization;
 using System.Windows.Forms;
-using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.Services;
 using Gaziden_VTYS_Proje.UI.Controls;
@@ -15,15 +14,8 @@ namespace Gaziden_VTYS_Proje
     {
         private static readonly CultureInfo TrCulture = CultureInfo.GetCultureInfo("tr-TR");
 
-        private readonly bool _isPreviewMode;
-        private readonly bool _isPostgresMode;
         private readonly AppServiceContainer _serviceContainer;
-        private readonly PreviewAppContext _appContext;
-        private readonly bool _ownsAppContext;
         private SessionContext _sessionContext;
-        private readonly InMemoryUserStore _userStore;
-        private readonly InMemoryListingStore _listingStore;
-        private readonly InMemoryFavoriteStore _favoriteStore;
         private readonly Font _navFontActive = new Font(AppTheme.FontFamilySemibold, 10F, FontStyle.Bold);
         private readonly Font _navFontRegular = new Font(AppTheme.FontFamily, 10F, FontStyle.Regular);
         private HomeControl _homeControl;
@@ -45,32 +37,15 @@ namespace Gaziden_VTYS_Proje
             get { return _sessionContext; }
         }
 
-        public InMemoryUserStore UserStore
-        {
-            get { return _userStore; }
-        }
-
-        public InMemoryListingStore ListingStore
-        {
-            get { return _listingStore; }
-        }
-
-        public InMemoryFavoriteStore FavoriteStore
-        {
-            get { return _favoriteStore; }
-        }
-
         public MainForm()
-            : this(isPreviewMode: true)
         {
-        }
-
-        public MainForm(bool isPreviewMode)
-            : this(null, new SessionContext(MockListingDataProvider.PreviewUserId, UserRole.User, isPreviewMode))
-        {
+            InitializeComponent();
+            ApplyTheme();
+            lblPreviewBadge.Visible = false;
         }
 
         public MainForm(AppServiceContainer serviceContainer)
+            : this()
         {
             if (serviceContainer == null)
             {
@@ -84,12 +59,8 @@ namespace Gaziden_VTYS_Proje
             }
 
             _serviceContainer = serviceContainer;
-            _isPostgresMode = true;
-            _isPreviewMode = false;
             _sessionContext = session;
 
-            InitializeComponent();
-            ApplyTheme();
             ConfigureSessionDisplay();
 
             BrandVisualHelper.EnableDoubleBuffering(pnlHeader);
@@ -97,41 +68,6 @@ namespace Gaziden_VTYS_Proje
             BrandVisualHelper.EnableDoubleBuffering(pnlContent);
 
             _serviceContainer.SessionManager.SessionChanged += SessionManager_SessionChanged;
-            FormClosing += MainForm_FormClosing;
-        }
-
-        public MainForm(PreviewAppContext appContext, SessionContext sessionContext)
-        {
-            _sessionContext = sessionContext ?? SessionContext.CreatePreviewUserSession(MockListingDataProvider.PreviewUserId);
-            _isPreviewMode = _sessionContext.IsPreviewSession;
-
-            if (appContext != null)
-            {
-                _appContext = appContext;
-                _ownsAppContext = false;
-            }
-            else
-            {
-                _appContext = new PreviewAppContext();
-                _ownsAppContext = true;
-            }
-
-            _userStore = _appContext.UserStore;
-            _listingStore = _appContext.ListingStore;
-            _favoriteStore = _appContext.FavoriteStore;
-
-            InitializeComponent();
-            ApplyTheme();
-            ConfigureSessionDisplay();
-
-            BrandVisualHelper.EnableDoubleBuffering(pnlHeader);
-            BrandVisualHelper.EnableDoubleBuffering(pnlSidebar);
-            BrandVisualHelper.EnableDoubleBuffering(pnlContent);
-
-            _listingStore.ListingsChanged += ListingStore_ListingsChanged;
-            _favoriteStore.FavoriteChanged += FavoriteStore_FavoriteChanged;
-            _userStore.UserProfileUpdated += UserStore_UserProfileUpdated;
-            _userStore.UsersChanged += UserStore_UsersChanged;
             FormClosing += MainForm_FormClosing;
         }
 
@@ -174,40 +110,18 @@ namespace Gaziden_VTYS_Proje
 
         private void ConfigureSessionDisplay()
         {
-            if (_isPreviewMode)
-            {
-                Text = "Gaziden - Taşıt Alım Satım Platformu (Önizleme Modu)";
-                lblPreviewBadge.Visible = true;
-            }
-            else
-            {
-                Text = "Gaziden - Taşıt Alım Satım Platformu";
-                lblPreviewBadge.Visible = false;
-            }
-
+            Text = "Gaziden - Taşıt Alım Satım Platformu";
+            lblPreviewBadge.Visible = false;
             UpdateHeaderUserDisplay();
         }
 
         private void UpdateHeaderUserDisplay()
         {
-            if (_isPostgresMode)
-            {
-                SessionContext active = _serviceContainer != null ? _serviceContainer.SessionManager.CurrentSession : _sessionContext;
-                string fullName = active != null && !string.IsNullOrWhiteSpace(active.FullName)
-                    ? active.FullName
-                    : "Kullanıcı";
-                lblUserName.Text = fullName;
-                return;
-            }
-
-            UserPreviewModel currentUser = _userStore != null ? _userStore.GetCurrentUser() : null;
-            string displayName = (currentUser != null && !string.IsNullOrWhiteSpace(currentUser.FullName))
-                ? currentUser.FullName
-                : "Misafir Kullanıcı";
-
-            lblUserName.Text = _isPreviewMode
-                ? displayName + " (Önizleme)"
-                : displayName;
+            SessionContext active = _serviceContainer != null ? _serviceContainer.SessionManager.CurrentSession : _sessionContext;
+            string fullName = active != null && !string.IsNullOrWhiteSpace(active.FullName)
+                ? active.FullName
+                : "Kullanıcı";
+            lblUserName.Text = fullName;
         }
 
         private void SessionManager_SessionChanged(object sender, SessionContext updatedSession)
@@ -354,6 +268,7 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToHome()
         {
+            if (_serviceContainer == null) return;
             if (_activeControl != _homeControl && !CanLeaveActiveControl())
             {
                 return;
@@ -364,21 +279,12 @@ namespace Gaziden_VTYS_Proje
             {
                 _homeControl = new HomeControl();
                 _homeControl.Dock = DockStyle.Fill;
-                if (_isPostgresMode)
-                {
-                    _homeControl.SetPostgresServices(
-                        _serviceContainer.ListingService,
-                        _serviceContainer.CatalogService,
-                        _serviceContainer.FavoriteService,
-                        _serviceContainer.SessionManager);
-                    _homeControl.SessionInvalidated += HomeControl_SessionInvalidated;
-                }
-                else
-                {
-                    _homeControl.SetListingStore(_listingStore);
-                    _homeControl.SetFavoriteStore(_favoriteStore);
-                    _homeControl.SetUserStore(_userStore);
-                }
+                _homeControl.SetPostgresServices(
+                    _serviceContainer.ListingService,
+                    _serviceContainer.CatalogService,
+                    _serviceContainer.FavoriteService,
+                    _serviceContainer.SessionManager);
+                _homeControl.SessionInvalidated += HomeControl_SessionInvalidated;
                 _homeControl.ListingSelected += HomeControl_ListingSelected;
                 _homeControl.SearchResetRequested += HomeControl_SearchResetRequested;
                 createdNow = true;
@@ -387,7 +293,7 @@ namespace Gaziden_VTYS_Proje
             ShowContentControl(_homeControl);
             SetActiveNavigationButton(btnHome);
 
-            if (_isPostgresMode && !createdNow)
+            if (!createdNow)
             {
                 TriggerHomeRefreshAsync();
             }
@@ -408,6 +314,7 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToFavorites()
         {
+            if (_serviceContainer == null) return;
             if (_activeControl != _favoritesControl && !CanLeaveActiveControl())
             {
                 return;
@@ -418,32 +325,20 @@ namespace Gaziden_VTYS_Proje
             {
                 _favoritesControl = new FavoritesControl();
                 _favoritesControl.Dock = DockStyle.Fill;
-                if (_isPostgresMode)
-                {
-                    _favoritesControl.SetPostgresServices(
-                        _serviceContainer.FavoriteService,
-                        _serviceContainer.SessionManager);
-                    _favoritesControl.SessionInvalidated += FavoritesControl_SessionInvalidated;
-                    _favoritesControl.FavoriteRemoved += FavoritesControl_FavoriteRemoved;
-                }
-                else
-                {
-                    _favoritesControl.SetStores(_listingStore, _favoriteStore);
-                    _favoritesControl.SetUserStore(_userStore);
-                }
+                _favoritesControl.SetPostgresServices(
+                    _serviceContainer.FavoriteService,
+                    _serviceContainer.SessionManager);
+                _favoritesControl.SessionInvalidated += FavoritesControl_SessionInvalidated;
+                _favoritesControl.FavoriteRemoved += FavoritesControl_FavoriteRemoved;
                 _favoritesControl.ExploreListingsRequested += FavoritesControl_ExploreListingsRequested;
                 _favoritesControl.ListingSelected += FavoritesControl_ListingSelected;
                 createdNow = true;
-            }
-            else if (!_isPostgresMode)
-            {
-                _favoritesControl.RefreshData();
             }
 
             ShowContentControl(_favoritesControl);
             SetActiveNavigationButton(btnFavorites);
 
-            if (_isPostgresMode && !createdNow)
+            if (!createdNow)
             {
                 TriggerFavoritesRefreshAsync();
             }
@@ -472,6 +367,7 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToMyListings()
         {
+            if (_serviceContainer == null) return;
             if (_activeControl != _myListingsControl && !CanLeaveActiveControl())
             {
                 return;
@@ -482,31 +378,20 @@ namespace Gaziden_VTYS_Proje
             {
                 _myListingsControl = new MyListingsControl();
                 _myListingsControl.Dock = DockStyle.Fill;
-                if (_isPostgresMode)
-                {
-                    _myListingsControl.SetPostgresServices(
-                        _serviceContainer.ListingService,
-                        _serviceContainer.SessionManager);
-                    _myListingsControl.SessionInvalidated += MyListingsControl_SessionInvalidated;
-                }
-                else
-                {
-                    _myListingsControl.SetListingStore(_listingStore);
-                }
+                _myListingsControl.SetPostgresServices(
+                    _serviceContainer.ListingService,
+                    _serviceContainer.SessionManager);
+                _myListingsControl.SessionInvalidated += MyListingsControl_SessionInvalidated;
                 _myListingsControl.CreateListingRequested += MyListingsControl_CreateListingRequested;
                 _myListingsControl.ViewListingRequested += MyListingsControl_ViewListingRequested;
                 _myListingsControl.EditListingRequested += MyListingsControl_EditListingRequested;
                 createdNow = true;
             }
-            else if (!_isPostgresMode)
-            {
-                _myListingsControl.RefreshData();
-            }
 
             ShowContentControl(_myListingsControl);
             SetActiveNavigationButton(btnMyListings);
 
-            if (_isPostgresMode && !createdNow)
+            if (!createdNow)
             {
                 TriggerMyListingsRefreshAsync(null);
             }
@@ -527,6 +412,7 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToProfile()
         {
+            if (_serviceContainer == null) return;
             if (_activeControl != _profileControl && !CanLeaveActiveControl())
             {
                 return;
@@ -537,30 +423,19 @@ namespace Gaziden_VTYS_Proje
             {
                 _profileControl = new ProfileControl();
                 _profileControl.Dock = DockStyle.Fill;
-                if (_isPostgresMode)
-                {
-                    _profileControl.SetPostgresServices(
-                        _serviceContainer.ProfileService,
-                        _serviceContainer.SessionManager);
-                    _profileControl.SessionInvalidated += ProfileControl_SessionInvalidated;
-                }
-                else
-                {
-                    _profileControl.SetStores(_userStore, _listingStore, _favoriteStore);
-                }
+                _profileControl.SetPostgresServices(
+                    _serviceContainer.ProfileService,
+                    _serviceContainer.SessionManager);
+                _profileControl.SessionInvalidated += ProfileControl_SessionInvalidated;
                 _profileControl.NavigateToMyListingsRequested += ProfileControl_NavigateToMyListingsRequested;
                 _profileControl.NavigateToFavoritesRequested += ProfileControl_NavigateToFavoritesRequested;
                 createdNow = true;
-            }
-            else if (!_isPostgresMode)
-            {
-                _profileControl.RefreshData();
             }
 
             ShowContentControl(_profileControl);
             SetActiveNavigationButton(btnProfile);
 
-            if (_isPostgresMode && !createdNow)
+            if (!createdNow)
             {
                 TriggerProfileRefreshAsync();
             }
@@ -640,22 +515,6 @@ namespace Gaziden_VTYS_Proje
                 _serviceContainer.SessionManager.SessionChanged -= SessionManager_SessionChanged;
             }
 
-            if (_listingStore != null)
-            {
-                _listingStore.ListingsChanged -= ListingStore_ListingsChanged;
-            }
-
-            if (_favoriteStore != null)
-            {
-                _favoriteStore.FavoriteChanged -= FavoriteStore_FavoriteChanged;
-            }
-
-            if (_userStore != null)
-            {
-                _userStore.UserProfileUpdated -= UserStore_UserProfileUpdated;
-                _userStore.UsersChanged -= UserStore_UsersChanged;
-            }
-
             if (_homeControl != null)
             {
                 _homeControl.CancelPendingOperations();
@@ -718,74 +577,6 @@ namespace Gaziden_VTYS_Proje
 
             _navFontActive.Dispose();
             _navFontRegular.Dispose();
-            if (_ownsAppContext && _appContext != null)
-            {
-                _appContext.Dispose();
-            }
-        }
-
-        private void ListingStore_ListingsChanged(object sender, EventArgs e)
-        {
-            if (_homeControl != null && !_homeControl.IsDisposed)
-            {
-                _homeControl.RefreshFromStore(null);
-            }
-
-            if (_myListingsControl != null && !_myListingsControl.IsDisposed)
-            {
-                _myListingsControl.RefreshData();
-            }
-
-            if (_favoritesControl != null && !_favoritesControl.IsDisposed)
-            {
-                _favoritesControl.RefreshData();
-            }
-
-            if (_profileControl != null && !_profileControl.IsDisposed)
-            {
-                _profileControl.RefreshStatistics();
-            }
-        }
-
-        private void FavoriteStore_FavoriteChanged(object sender, int listingId)
-        {
-            if (_homeControl != null && !_homeControl.IsDisposed)
-            {
-                _homeControl.RefreshListingFavoriteVisual(listingId);
-            }
-
-            if (_favoritesControl != null && !_favoritesControl.IsDisposed)
-            {
-                _favoritesControl.RefreshData();
-            }
-
-            if (_profileControl != null && !_profileControl.IsDisposed)
-            {
-                _profileControl.RefreshStatistics();
-            }
-        }
-
-        private void UserStore_UserProfileUpdated(object sender, UserPreviewModel updatedUser)
-        {
-            UpdateHeaderUserDisplay();
-
-            if (_profileControl != null && !_profileControl.IsDisposed)
-            {
-                _profileControl.RefreshData();
-            }
-        }
-
-        private void UserStore_UsersChanged(object sender, EventArgs e)
-        {
-            if (_homeControl != null && !_homeControl.IsDisposed)
-            {
-                _homeControl.RefreshFromStore(null);
-            }
-
-            if (_favoritesControl != null && !_favoritesControl.IsDisposed)
-            {
-                _favoritesControl.RefreshData();
-            }
         }
 
         private void ProfileControl_NavigateToMyListingsRequested(object sender, ListingStatus? statusFilter)
@@ -829,79 +620,41 @@ namespace Gaziden_VTYS_Proje
 
         public void OpenEditListingForm(int listingId)
         {
-            if (_isEditOpen || _isCreateOpen || _isDetailOpen)
+            if (_serviceContainer == null || _isEditOpen || _isCreateOpen || _isDetailOpen)
             {
-                return;
-            }
-
-            if (_isPostgresMode)
-            {
-                _isEditOpen = true;
-                bool invalidated = false;
-                bool saved = false;
-                try
-                {
-                    using (EditListingForm editForm = new EditListingForm(
-                        _serviceContainer.CatalogService,
-                        _serviceContainer.ListingService,
-                        _serviceContainer.SessionManager,
-                        listingId))
-                    {
-                        DialogResult dr = editForm.ShowDialog(this);
-                        invalidated = editForm.SessionInvalidated;
-                        saved = dr == DialogResult.OK && editForm.WasSaved;
-                    }
-                }
-                finally
-                {
-                    _isEditOpen = false;
-                }
-
-                if (invalidated)
-                {
-                    HandleSessionInvalidated();
-                    return;
-                }
-
-                if (saved && _myListingsControl != null && !_myListingsControl.IsDisposed)
-                {
-                    TriggerMyListingsRefreshAsync(listingId);
-                }
-                return;
-            }
-
-            string errorMessage;
-            if (!_listingStore.CanEdit(listingId, _listingStore.CurrentUserId, out errorMessage))
-            {
-                MessageBox.Show(
-                    errorMessage ?? "Bu ilan düzenlenemez.",
-                    "Gaziden",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning);
                 return;
             }
 
             _isEditOpen = true;
+            bool invalidated = false;
+            bool saved = false;
             try
             {
-                using (EditListingForm editForm = new EditListingForm(_listingStore, listingId))
+                using (EditListingForm editForm = new EditListingForm(
+                    _serviceContainer.CatalogService,
+                    _serviceContainer.ListingService,
+                    _serviceContainer.SessionManager,
+                    listingId))
                 {
-                    if (!editForm.LoadedSuccessfully)
-                    {
-                        return;
-                    }
-
-                    if (editForm.ShowDialog(this) == DialogResult.OK &&
-                        _myListingsControl != null &&
-                        !_myListingsControl.IsDisposed)
-                    {
-                        _myListingsControl.SelectRowByListingId(listingId);
-                    }
+                    DialogResult dr = editForm.ShowDialog(this);
+                    invalidated = editForm.SessionInvalidated;
+                    saved = dr == DialogResult.OK && editForm.WasSaved;
                 }
             }
             finally
             {
                 _isEditOpen = false;
+            }
+
+            if (invalidated)
+            {
+                HandleSessionInvalidated();
+                return;
+            }
+
+            if (saved && _myListingsControl != null && !_myListingsControl.IsDisposed)
+            {
+                TriggerMyListingsRefreshAsync(listingId);
             }
         }
 
@@ -939,111 +692,58 @@ namespace Gaziden_VTYS_Proje
 
         public void OpenListingDetailById(int listingId, ListingPreviewModel previewOverride = null, bool ownerAccess = false)
         {
-            if (_isDetailOpen)
+            if (_serviceContainer == null || _isDetailOpen)
             {
-                return;
-            }
-
-            if (_isPostgresMode)
-            {
-                _isDetailOpen = true;
-                bool detailInvalidatedSession = false;
-                bool favoriteChanged = false;
-                bool? latestFavoriteState = null;
-                try
-                {
-                    using (ListingDetailForm detailForm = new ListingDetailForm(
-                        _serviceContainer.ListingService,
-                        _serviceContainer.FavoriteService,
-                        _serviceContainer.SessionManager,
-                        listingId,
-                        ownerAccess))
-                    {
-                        detailForm.ShowDialog(this);
-                        detailInvalidatedSession = detailForm.SessionInvalidated;
-                        favoriteChanged = detailForm.FavoriteChangedInSession;
-                        latestFavoriteState = detailForm.LatestFavoriteState;
-                    }
-                }
-                finally
-                {
-                    _isDetailOpen = false;
-                }
-
-                if (detailInvalidatedSession)
-                {
-                    HandleSessionInvalidated();
-                    return;
-                }
-
-                if (favoriteChanged && latestFavoriteState.HasValue)
-                {
-                    if (_homeControl != null && !_homeControl.IsDisposed)
-                    {
-                        _homeControl.UpdateListingFavoriteState(listingId, latestFavoriteState.Value);
-                    }
-
-                    if (_favoritesControl != null && !_favoritesControl.IsDisposed && _activeControl == _favoritesControl)
-                    {
-                        TriggerFavoritesRefreshAsync();
-                    }
-                }
-                return;
-            }
-
-            ListingDetailModel detail = _listingStore.GetDetailById(listingId);
-            if (detail == null)
-            {
-                MessageBox.Show(
-                    "Seçilen ilan bulunamadı veya artık mevcut değil.",
-                    "Gaziden",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning);
                 return;
             }
 
             _isDetailOpen = true;
+            bool detailInvalidatedSession = false;
+            bool favoriteChanged = false;
+            bool? latestFavoriteState = null;
             try
             {
-                using (ListingDetailForm detailForm = new ListingDetailForm(detail, _favoriteStore, _listingStore.CurrentUserId, _userStore))
+                using (ListingDetailForm detailForm = new ListingDetailForm(
+                    _serviceContainer.ListingService,
+                    _serviceContainer.FavoriteService,
+                    _serviceContainer.SessionManager,
+                    listingId,
+                    ownerAccess))
                 {
-                    EventHandler<int> favHandler = (s, changedId) =>
-                    {
-                        if (_homeControl != null && !_homeControl.IsDisposed)
-                        {
-                            _homeControl.RefreshListingFavoriteVisual(changedId);
-                        }
-                    };
-
-                    detailForm.FavoriteStateChanged += favHandler;
-                    try
-                    {
-                        detailForm.ShowDialog(this);
-                    }
-                    finally
-                    {
-                        detailForm.FavoriteStateChanged -= favHandler;
-                    }
+                    detailForm.ShowDialog(this);
+                    detailInvalidatedSession = detailForm.SessionInvalidated;
+                    favoriteChanged = detailForm.FavoriteChangedInSession;
+                    latestFavoriteState = detailForm.LatestFavoriteState;
                 }
             }
             finally
             {
                 _isDetailOpen = false;
             }
+
+            if (detailInvalidatedSession)
+            {
+                HandleSessionInvalidated();
+                return;
+            }
+
+            if (favoriteChanged && latestFavoriteState.HasValue)
+            {
+                if (_homeControl != null && !_homeControl.IsDisposed)
+                {
+                    _homeControl.UpdateListingFavoriteState(listingId, latestFavoriteState.Value);
+                }
+
+                if (_favoritesControl != null && !_favoritesControl.IsDisposed && _activeControl == _favoritesControl)
+                {
+                    TriggerFavoritesRefreshAsync();
+                }
+            }
         }
 
         private void OpenListingDetail(ListingPreviewModel listing)
         {
             OpenListingDetailById(listing.Id, listing);
-        }
-
-        private void ShowPlannedFeatureInfo(string screenName)
-        {
-            MessageBox.Show(
-                string.Format(TrCulture, "{0} ekranı sonraki geliştirme aşamasında eklenecektir.", screenName),
-                "Gaziden",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
         }
 
         private void PnlHeaderBrand_Click(object sender, EventArgs e)
@@ -1072,7 +772,7 @@ namespace Gaziden_VTYS_Proje
 
         public void OpenCreateListingForm()
         {
-            if (_isCreateOpen || _isDetailOpen || _isEditOpen)
+            if (_serviceContainer == null || _isCreateOpen || _isDetailOpen || _isEditOpen)
             {
                 return;
             }
@@ -1082,73 +782,47 @@ namespace Gaziden_VTYS_Proje
                 return;
             }
 
-            if (_isPostgresMode)
-            {
-                _isCreateOpen = true;
-                bool invalidated = false;
-                int createdId = 0;
-                bool created = false;
-                try
-                {
-                    using (CreateListingForm createForm = new CreateListingForm(
-                        _serviceContainer.CatalogService,
-                        _serviceContainer.ListingService,
-                        _serviceContainer.SessionManager))
-                    {
-                        DialogResult dr = createForm.ShowDialog(this);
-                        invalidated = createForm.SessionInvalidated;
-                        if (dr == DialogResult.OK && createForm.PublishedListingId > 0)
-                        {
-                            created = true;
-                            createdId = createForm.PublishedListingId;
-                        }
-                    }
-                }
-                finally
-                {
-                    _isCreateOpen = false;
-                }
-
-                if (invalidated)
-                {
-                    HandleSessionInvalidated();
-                    return;
-                }
-
-                if (created)
-                {
-                    if (_activeControl == _myListingsControl)
-                    {
-                        TriggerMyListingsRefreshAsync(createdId);
-                    }
-                    else
-                    {
-                        NavigateToHome();
-                    }
-                }
-                return;
-            }
-
             _isCreateOpen = true;
+            bool invalidated = false;
+            int createdId = 0;
+            bool created = false;
             try
             {
-                using (CreateListingForm createForm = new CreateListingForm(_listingStore, _userStore))
+                using (CreateListingForm createForm = new CreateListingForm(
+                    _serviceContainer.CatalogService,
+                    _serviceContainer.ListingService,
+                    _serviceContainer.SessionManager))
                 {
-                    if (createForm.ShowDialog(this) == DialogResult.OK &&
-                        createForm.PublishedListing != null &&
-                        createForm.PublishedListing.Preview != null)
+                    DialogResult dr = createForm.ShowDialog(this);
+                    invalidated = createForm.SessionInvalidated;
+                    if (dr == DialogResult.OK && createForm.PublishedListingId > 0)
                     {
-                        NavigateToHome();
-                        if (_homeControl != null && !_homeControl.IsDisposed)
-                        {
-                            _homeControl.RefreshFromStore(createForm.PublishedListing.Preview.Id);
-                        }
+                        created = true;
+                        createdId = createForm.PublishedListingId;
                     }
                 }
             }
             finally
             {
                 _isCreateOpen = false;
+            }
+
+            if (invalidated)
+            {
+                HandleSessionInvalidated();
+                return;
+            }
+
+            if (created)
+            {
+                if (_activeControl == _myListingsControl)
+                {
+                    TriggerMyListingsRefreshAsync(createdId);
+                }
+                else
+                {
+                    NavigateToHome();
+                }
             }
         }
 
@@ -1208,7 +882,7 @@ namespace Gaziden_VTYS_Proje
             ClosedByLogout = true;
             _bypassCloseGuard = true;
 
-            if (_isPostgresMode && _serviceContainer != null && _serviceContainer.AuthService != null)
+            if (_serviceContainer != null && _serviceContainer.AuthService != null)
             {
                 _serviceContainer.AuthService.Logout();
             }

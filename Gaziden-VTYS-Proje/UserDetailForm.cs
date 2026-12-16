@@ -1,12 +1,9 @@
 using System;
-using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.Security;
 using Gaziden_VTYS_Proje.Services;
@@ -20,7 +17,6 @@ namespace Gaziden_VTYS_Proje
 
         private readonly AdminUserService _adminUserService;
         private readonly SessionManager _sessionManager;
-        private readonly bool _isPostgresMode;
         private readonly int _targetUserId;
         private CancellationTokenSource _loadCts;
 
@@ -28,22 +24,13 @@ namespace Gaziden_VTYS_Proje
         public bool SessionInvalidated { get; private set; }
 
         public UserDetailForm()
-            : this(null, 0)
-        {
-        }
-
-        public UserDetailForm(PreviewAppContext appContext, int userId)
         {
             InitializeComponent();
             ApplyTheme();
-
-            if (appContext != null && userId > 0)
-            {
-                LoadDetails(appContext, userId);
-            }
         }
 
         public UserDetailForm(AdminUserService adminUserService, SessionManager sessionManager, int userId)
+            : this()
         {
             if (adminUserService == null) throw new ArgumentNullException("adminUserService");
             if (sessionManager == null) throw new ArgumentNullException("sessionManager");
@@ -51,10 +38,7 @@ namespace Gaziden_VTYS_Proje
             _adminUserService = adminUserService;
             _sessionManager = sessionManager;
             _targetUserId = userId;
-            _isPostgresMode = true;
 
-            InitializeComponent();
-            ApplyTheme();
             lblTitle.Text = "Kullanıcı bilgileri yükleniyor...";
             lblSubtitle.Text = string.Empty;
             Shown += UserDetailForm_Shown;
@@ -63,7 +47,7 @@ namespace Gaziden_VTYS_Proje
 
         private async void UserDetailForm_Shown(object sender, EventArgs e)
         {
-            if (!_isPostgresMode)
+            if (_adminUserService == null)
             {
                 return;
             }
@@ -200,71 +184,6 @@ namespace Gaziden_VTYS_Proje
             pnlBody.BackColor = AppTheme.Background;
             pnlPersonalCard.BackColor = AppTheme.Surface;
             pnlListingsCard.BackColor = AppTheme.Surface;
-        }
-
-        private void LoadDetails(PreviewAppContext appContext, int userId)
-        {
-            UserPreviewModel user = appContext.UserStore.GetById(userId);
-            if (user == null)
-            {
-                LoadedSuccessfully = false;
-                return;
-            }
-
-            Text = string.Format(TrCulture, "Gaziden - Kullanıcı Detayı (#{0})", user.Id);
-            lblTitle.Text = user.FullName;
-            lblSubtitle.Text = string.Format(TrCulture, "#{0} • {1} • {2}", user.Id, user.Role.ToTurkishText(), user.Status.ToTurkishText());
-
-            tlpPersonal.Controls.Clear();
-            AddPersonalPair(0, 0, "Kullanıcı No:", "#" + user.Id.ToString(TrCulture));
-            AddPersonalPair(2, 0, "Ad Soyad:", user.FullName);
-            AddPersonalPair(0, 1, "E-posta:", user.Email ?? "Belirtilmemiş");
-            AddPersonalPair(2, 1, "Telefon:", user.Phone ?? "Belirtilmemiş");
-            AddPersonalPair(0, 2, "Rol:", user.Role.ToTurkishText());
-            AddPersonalPair(2, 2, "Hesap Durumu:", user.Status.ToTurkishText());
-            AddPersonalPair(0, 3, "Üyelik Tarihi:", user.CreatedAt.ToString("dd.MM.yyyy", TrCulture));
-            AddPersonalPair(2, 3, "Son Güncelleme:", user.UpdatedAt.HasValue ? user.UpdatedAt.Value.ToString("dd.MM.yyyy HH:mm", TrCulture) : "Güncellenmedi");
-
-            IReadOnlyList<ListingPreviewModel> listings = appContext.ListingStore.GetByOwnerId(userId);
-            int total = listings.Count;
-            int active = listings.Count(x => x.Status == ListingStatus.Active);
-            int inactive = listings.Count(x => x.Status == ListingStatus.Inactive);
-            int sold = listings.Count(x => x.Status == ListingStatus.Sold);
-            int favorites = appContext.FavoriteStore.GetFavoritesByUserId(userId).Count;
-
-            tlpStats.Controls.Clear();
-            AddMiniStatCard(0, "Toplam İlan", total, AppTheme.TextPrimary);
-            AddMiniStatCard(1, "Aktif İlan", active, AppTheme.Success);
-            AddMiniStatCard(2, "Pasif İlan", inactive, AppTheme.TextSecondary);
-            AddMiniStatCard(3, "Satılan İlan", sold, AppTheme.Dark);
-            AddMiniStatCard(4, "Favori Sayısı", favorites, AppTheme.Error);
-
-            dgvUserListings.Rows.Clear();
-            if (listings.Count == 0)
-            {
-                dgvUserListings.Visible = false;
-                lblEmptyListings.Visible = true;
-            }
-            else
-            {
-                lblEmptyListings.Visible = false;
-                dgvUserListings.Visible = true;
-
-                foreach (ListingPreviewModel item in listings.OrderByDescending(x => x.ListingDate).ThenByDescending(x => x.Id))
-                {
-                    dgvUserListings.Rows.Add(
-                        "#" + item.Id.ToString(TrCulture),
-                        item.Title ?? string.Empty,
-                        string.Format(TrCulture, "{0} {1}", item.Brand, item.Model).Trim(),
-                        string.Format(TrCulture, "{0:N0} TL", item.Price),
-                        item.ListingDate.ToString("dd.MM.yyyy", TrCulture),
-                        item.Status.ToTurkishText());
-                }
-
-                dgvUserListings.ClearSelection();
-            }
-
-            LoadedSuccessfully = true;
         }
 
         private void AddPersonalPair(int col, int row, string caption, string value)

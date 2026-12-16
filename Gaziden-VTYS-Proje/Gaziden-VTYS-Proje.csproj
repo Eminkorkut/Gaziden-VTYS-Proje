@@ -156,6 +156,7 @@
     <Compile Include="Models\VehicleBrandModel.cs" />
     <Compile Include="Models\VehicleModelEntry.cs" />
     <Compile Include="Models\CatalogReferenceModels.cs" />
+    <Compile Include="Models\VehicleDomainOptions.cs" />
     <Compile Include="Models\Reports\ReportModels.cs" />
     <Compile Include="Models\Auth\AuthModels.cs" />
     <Compile Include="Helpers\UserValidationHelper.cs" />
@@ -187,15 +188,6 @@
     <Compile Include="Services\AdminCatalogService.cs" />
     <Compile Include="Services\AdminReportService.cs" />
     <Compile Include="Services\AppServiceContainer.cs" />
-    <Compile Include="Services\Reports\IReportService.cs" />
-    <Compile Include="Services\Reports\InMemoryReportService.cs" />
-    <Compile Include="Data\Mock\MockListingDataProvider.cs" />
-    <Compile Include="Data\Mock\MockVehicleCatalog.cs" />
-    <Compile Include="Data\Mock\InMemoryVehicleCatalogStore.cs" />
-    <Compile Include="Data\Mock\InMemoryListingStore.cs" />
-    <Compile Include="Data\Mock\InMemoryFavoriteStore.cs" />
-    <Compile Include="Data\Mock\InMemoryUserStore.cs" />
-    <Compile Include="Data\Mock\PreviewAppContext.cs" />
     <Compile Include="UI\Controls\HomeControl.cs">
       <SubType>UserControl</SubType>
     </Compile>
