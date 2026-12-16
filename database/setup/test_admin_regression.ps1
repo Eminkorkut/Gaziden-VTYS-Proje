@@ -1,0 +1,256 @@
+# =============================================================================
+# GAZIDEN - FAZ 6.5.7: Admin Paneli Butunlesik Regresyon Orchestration
+# =============================================================================
+# Amac:
+#   Faz 6.2 - 6.5.7 arasindaki tum Admin native PostgreSQL testlerini
+#   (Baglanti, Dashboard, Kullanici Yonetimi, Ilan/Moderasyon, Tasit Katalogu,
+#   15 Rapor ve Faz 6.5.7 Genisletilmis Oturum/Eszamanlilik/Butunluk Regresyonu)
+#   tek komut altinda sirali yurutmek ve raporlamak.
+#
+# Guvenlik:
+#   - Varsayilan olarak -AllowWrite olmadan hicbir yazma testi calistirilmaz.
+#   - Yazma testleri atlandiginda tam regresyon PASS raporlanmaz (Exit Code 2).
+#   - GAZIDEN_DB_CONN baglanti dizesi ve parolalar ciktiya yazilmaz.
+#
+# Calistirma (Tam Admin Regresyonu):
+#   powershell -ExecutionPolicy Bypass -File database\setup\test_admin_regression.ps1 -Configuration Release -AllowWrite
+# =============================================================================
+
+param(
+    [ValidateSet("Debug", "Release")]
+    [string]$Configuration = "Release",
+    [switch]$AllowWrite
+)
+
+$ErrorActionPreference = "Stop"
+$setupDir = $PSScriptRoot
+$repoRoot = Split-Path -Parent (Split-Path -Parent $setupDir)
+$binDir = Join-Path $repoRoot "Gaziden-VTYS-Proje\bin\$Configuration"
+$exePath = Join-Path $binDir "Gaziden-VTYS-Proje.exe"
+$configPath = "$exePath.config"
+
+if (-not (Test-Path $exePath)) {
+    Write-Error "Derlenmis uygulama bulunamadi: $exePath. Once projeyi ($Configuration) derleyin."
+    exit 1
+}
+
+if (-not (Test-Path $configPath)) {
+    Write-Error "Uygulama yapilandirma dosyasi (binding redirects) bulunamadi: $configPath."
+    exit 1
+}
+
+if ([string]::IsNullOrWhiteSpace($env:GAZIDEN_DB_CONN)) {
+    Write-Error "GAZIDEN_DB_CONN ortam degiskeni tanimli degil."
+    exit 1
+}
+
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false, $true)
+$results = New-Object System.Collections.ArrayList
+
+function Invoke-NativeStep {
+    param(
+        [string]$Name,
+        [string]$FileName,
+        [string]$Arguments,
+        [string]$WorkingDirectory,
+        [bool]$IsWriteTest,
+        [string]$DefaultCleanupNote
+    )
+
+    $startTime = Get-Date
+    if ($IsWriteTest -and -not $AllowWrite) {
+        $endTime = Get-Date
+        [void]$results.Add([PSCustomObject]@{
+            TestName  = $Name
+            Start     = $startTime.ToString("HH:mm:ss")
+            End       = $endTime.ToString("HH:mm:ss")
+            Duration  = "0.00 s"
+            ExitCode  = "-"
+            Status    = "SKIPPED"
+            Cleanup   = "Yazma testi (-AllowWrite verilmedi)"
+        })
+        Write-Host ""
+        Write-Host "=== [$Name] -> SKIPPED (-AllowWrite verilmedi) ===" -ForegroundColor Yellow
+        return
+    }
+
+    Write-Host ""
+    Write-Host "================================================================================" -ForegroundColor Cyan
+    Write-Host "BASLIYOR: $Name ($($startTime.ToString('HH:mm:ss')))" -ForegroundColor Cyan
+    Write-Host "================================================================================" -ForegroundColor Cyan
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FileName
+    $psi.Arguments = $Arguments
+    $psi.WorkingDirectory = $WorkingDirectory
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $psi.StandardOutputEncoding = $utf8NoBom
+    $psi.StandardErrorEncoding = $utf8NoBom
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+
+    $exitCode = 1
+    $stdout = ""
+    $stderr = ""
+    $stepException = $null
+    try {
+        if (-not $proc.Start()) {
+            throw "Alt surec baslatilamadi: $FileName"
+        }
+
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        $proc.WaitForExit()
+        $exitCode = $proc.ExitCode
+        $stdout = $outTask.GetAwaiter().GetResult()
+        $stderr = $errTask.GetAwaiter().GetResult()
+    }
+    catch {
+        $stepException = $_.Exception.Message
+        if ($exitCode -eq 0) {
+            $exitCode = 1
+        }
+    }
+    finally {
+        $proc.Dispose()
+    }
+
+    $endTime = Get-Date
+    $elapsedSec = [Math]::Round(($endTime - $startTime).TotalSeconds, 2)
+
+    if (-not [string]::IsNullOrWhiteSpace($stdout)) {
+        Write-Host $stdout.TrimEnd()
+    }
+    if (-not [string]::IsNullOrWhiteSpace($stderr)) {
+        Write-Host $stderr.TrimEnd() -ForegroundColor Red
+    }
+    if (-not [string]::IsNullOrWhiteSpace($stepException)) {
+        Write-Host "[ORCHESTRATION ERROR] $stepException" -ForegroundColor Red
+    }
+
+    $status = if ($exitCode -eq 0 -and [string]::IsNullOrWhiteSpace($stepException)) { "PASS" } else { "FAIL" }
+    $cleanupNote = $DefaultCleanupNote
+    if ($stdout -match "Failsafe Cleanup WARN|Failsafe WARN") {
+        $cleanupNote = "UYARI: Manuel kontrol gerekli"
+    }
+    elseif ($IsWriteTest -and $status -eq "PASS") {
+        $cleanupNote = "Temizlendi (PASS)"
+    }
+    elseif ($IsWriteTest -and $status -eq "FAIL") {
+        $cleanupNote = "Hata sonrasi failsafe calisti"
+    }
+
+    [void]$results.Add([PSCustomObject]@{
+        TestName  = $Name
+        Start     = $startTime.ToString("HH:mm:ss")
+        End       = $endTime.ToString("HH:mm:ss")
+        Duration  = "$elapsedSec s"
+        ExitCode  = "$exitCode"
+        Status    = $status
+        Cleanup   = $cleanupNote
+    })
+}
+
+function Build-Utf8PowerShellArgs {
+    param(
+        [string]$ScriptPath,
+        [string]$ScriptArgs
+    )
+
+    $escapedPath = $ScriptPath.Replace("'", "''")
+    $cmd = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding(`$false); & '$escapedPath' $ScriptArgs; exit `$LASTEXITCODE"
+    return "-NoProfile -ExecutionPolicy Bypass -Command `"$cmd`""
+}
+
+$psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+
+# 1. Baglanti Smoke Testi (Salt Okunur)
+Invoke-NativeStep `
+    -Name "1. PostgreSQL Baglanti Smoke Testi" `
+    -FileName $psExe `
+    -Arguments (Build-Utf8PowerShellArgs -ScriptPath "$setupDir\test_connection_smoke.ps1" -ScriptArgs "-Configuration $Configuration") `
+    -WorkingDirectory $repoRoot `
+    -IsWriteTest $false `
+    -DefaultCleanupNote "Salt okunur"
+
+# 2. Admin Dashboard Smoke Testi (Salt Okunur)
+Invoke-NativeStep `
+    -Name "2. Admin Dashboard Smoke Testi" `
+    -FileName $psExe `
+    -Arguments (Build-Utf8PowerShellArgs -ScriptPath "$setupDir\test_admin_dashboard_smoke.ps1" -ScriptArgs "-Configuration $Configuration") `
+    -WorkingDirectory $repoRoot `
+    -IsWriteTest $false `
+    -DefaultCleanupNote "Salt okunur"
+
+# 3. Admin Kullanici Yonetimi Smoke Testi (Opt-In)
+Invoke-NativeStep `
+    -Name "3. Admin Kullanici Yonetimi Smoke Testi" `
+    -FileName $psExe `
+    -Arguments (Build-Utf8PowerShellArgs -ScriptPath "$setupDir\test_admin_user_smoke.ps1" -ScriptArgs "-Configuration $Configuration -AllowWrite") `
+    -WorkingDirectory $repoRoot `
+    -IsWriteTest $true `
+    -DefaultCleanupNote "Gecici kullanici temizligi"
+
+# 4. Admin Ilan ve Moderasyon Smoke Testi (Opt-In)
+Invoke-NativeStep `
+    -Name "4. Admin Ilan ve Moderasyon Smoke Testi" `
+    -FileName $psExe `
+    -Arguments (Build-Utf8PowerShellArgs -ScriptPath "$setupDir\test_admin_listing_smoke.ps1" -ScriptArgs "-Configuration $Configuration -AllowWrite") `
+    -WorkingDirectory $repoRoot `
+    -IsWriteTest $true `
+    -DefaultCleanupNote "Gecici ilan temizligi"
+
+# 5. Admin Tasit Katalogu Smoke Testi (Opt-In)
+Invoke-NativeStep `
+    -Name "5. Admin Tasit Katalogu Smoke Testi" `
+    -FileName $psExe `
+    -Arguments (Build-Utf8PowerShellArgs -ScriptPath "$setupDir\test_admin_catalog_smoke.ps1" -ScriptArgs "-Configuration $Configuration -AllowWrite") `
+    -WorkingDirectory $repoRoot `
+    -IsWriteTest $true `
+    -DefaultCleanupNote "Gecici katalog/ilan temizligi"
+
+# 6. Admin 15 Rapor Smoke Testi (Salt Okunur)
+Invoke-NativeStep `
+    -Name "6. Admin 15 Rapor Smoke Testi" `
+    -FileName $psExe `
+    -Arguments (Build-Utf8PowerShellArgs -ScriptPath "$setupDir\test_admin_report_smoke.ps1" -ScriptArgs "-Configuration $Configuration") `
+    -WorkingDirectory $repoRoot `
+    -IsWriteTest $false `
+    -DefaultCleanupNote "Salt okunur (15 rapor)"
+
+# 7. Faz 6.5.7 Admin Genisletilmis Regresyon (Aktif Oturum + Eszamanlilik + Butunluk)
+Invoke-NativeStep `
+    -Name "7. Faz 6.5.7 Admin Genisletilmis Regresyon" `
+    -FileName $exePath `
+    -Arguments "--phase6-5-7-admin-regression --allow-write" `
+    -WorkingDirectory $binDir `
+    -IsWriteTest $true `
+    -DefaultCleanupNote "9 tablo snapshot + fixture temizligi"
+
+Write-Host ""
+Write-Host "================================================================================" -ForegroundColor Cyan
+Write-Host "GAZIDEN - FAZ 6.5.7 ADMIN PANELI REGRESYON OZETI ($Configuration)" -ForegroundColor Cyan
+Write-Host "================================================================================" -ForegroundColor Cyan
+$results | Format-Table TestName, Start, End, Duration, ExitCode, Status, Cleanup -AutoSize
+
+$failCount = ($results | Where-Object { $_.Status -eq "FAIL" }).Count
+$skipCount = ($results | Where-Object { $_.Status -eq "SKIPPED" }).Count
+$passCount = ($results | Where-Object { $_.Status -eq "PASS" }).Count
+$totalCount = $results.Count
+
+if ($failCount -gt 0) {
+    Write-Host "GENEL SONUC: FAIL ($passCount/$totalCount PASS, $failCount FAIL, $skipCount SKIPPED)" -ForegroundColor Red
+    exit 1
+}
+
+if ($skipCount -gt 0) {
+    Write-Host "GENEL SONUC: KISMI DOGRULAMA ($passCount/$totalCount PASS, $skipCount SKIPPED - Tam regresyon icin -AllowWrite gereklidir)" -ForegroundColor Yellow
+    exit 2
+}
+
+Write-Host "GENEL SONUC: FULL ADMIN REGRESSION PASS ($passCount/$totalCount PASS)" -ForegroundColor Green
+exit 0

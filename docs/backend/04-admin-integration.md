@@ -246,3 +246,75 @@ powershell -ExecutionPolicy Bypass -File database\setup\test_admin_report_smoke.
 #### 4. Sonraki Faza Bırakılan Kapsam
 
 - Tüm yönetici modüllerinin toplu regresyon ve uçtan uca kapanış doğrulaması **Faz 6.5.7** kapsamına bırakılmıştır.
+
+---
+
+## Faz 6.5.7 — Admin Paneli Final Regresyon ve Bütünleşik Doğrulama
+
+### Eklenen Bileşenler
+
+- `Program.cs` (`--phase6-5-7-admin-regression --allow-write`):
+  - 9 temel tablo (`users`, `brands`, `vehicle_models`, `vehicle_categories`, `vehicles`, `listings`, `listing_images`, `favorites`, `moderation_history`) başlangıç ve bitiş kayıt sayısı karşılaştırması.
+  - Aktif Admin oturumunun çalışma sırasında pasifleştirilmesi ve rolünün `User`'a düşürülmesinin 5 Admin servisinde (`AdminDashboardService`, `AdminUserService`, `AdminListingService`, `AdminCatalogService`, `AdminReportService`) oturumu geçersiz kılması.
+  - Standart kullanıcı ile 5 Admin servisine yetkisiz erişim reddi ve `Logout()` sonrası oturum izolasyonu.
+  - Eşzamanlı katalog mutasyonları (aynı marka / model için paralel ekleme yarışı: `1 PASS + 1 SQLSTATE 23505`).
+  - Eşzamanlı moderasyon yarışı (paralel `sp_restrict_listing` ve `sp_remove_listing_restriction`: `1 PASS + 1 SQLSTATE P0001`).
+  - Geçici test kayıtlarının ters FK sırasıyla temizlenmesi ve `finally` failsafe koruması.
+- `database/setup/test_admin_regression.ps1` (saf 7-bit ASCII, PowerShell 5.1 uyumlu, UTF-8 alt süreç çıkışı, `-AllowWrite` opt-in koruması):
+  1. PostgreSQL Bağlantı Smoke Testi (salt okunur)
+  2. Admin Dashboard Smoke Testi (salt okunur)
+  3. Admin Kullanıcı Yönetimi Smoke Testi (`-AllowWrite`)
+  4. Admin İlan ve Moderasyon Smoke Testi (`-AllowWrite`)
+  5. Admin Taşıt Kataloğu Smoke Testi (`-AllowWrite`)
+  6. Admin 15 Rapor Smoke Testi (salt okunur)
+  7. Faz 6.5.7 Admin Genişletilmiş Regresyon (`-AllowWrite`)
+
+### Doğrulanmış Test Sonuçları (Faz 6.5.7)
+
+#### 1. Native PostgreSQL Toplu Admin Regresyon Testi (Kullanıcı Tarafından Doğrulandı)
+
+Komut:
+```powershell
+powershell -ExecutionPolicy Bypass -File database\setup\test_admin_regression.ps1 -Configuration Release -AllowWrite
+```
+
+- **Genel Sonuç:** `FULL ADMIN REGRESSION PASS (7/7 PASS)`, `Process Exit Code: 0`
+- **Doğrulanan adımlar:**
+  1. `1. PostgreSQL Bağlantı Smoke Testi` — `PASS` (salt okunur)
+  2. `2. Admin Dashboard Smoke Testi` — `PASS` (salt okunur)
+  3. `3. Admin Kullanıcı Yönetimi Smoke Testi` — `PASS` (`9 PASS, 1 SKIPPED`; geçici kullanıcı temizlendi)
+  4. `4. Admin İlan ve Moderasyon Smoke Testi` — `PASS` (`9/9 PASS`; geçici ilan temizlendi)
+  5. `5. Admin Taşıt Kataloğu Smoke Testi` — `PASS` (`8/8 PASS`; geçici katalog ve ilan temizlendi)
+  6. `6. Admin 15 Rapor Smoke Testi` — `PASS` (`15/15 PASS`, salt okunur)
+  7. `7. Faz 6.5.7 Admin Genişletilmiş Regresyon` — `PASS`:
+     - Aktif Admin oturumunun çalışma sırasında pasifleştirilmesi ve rolünün `User`'a düşürülmesi (5 Admin servisinde oturum geçersizleştirme ve izolasyon): `PASS`
+     - Eşzamanlı katalog mutasyonları (marka ve model ekleme yarışı, `1 PASS + 1 SQLSTATE 23505`): `PASS`
+     - Eşzamanlı moderasyon yarışı (`sp_restrict_listing` ve `sp_remove_listing_restriction`, `1 PASS + 1 SQLSTATE P0001`): `PASS`
+     - Veri bütünlüğü ve temizlik: `9/9` temel tablo kayıt sayısı başlangıç snapshot'ıyla birebir eşleşti, geçici kayıt kalıntısı `0`.
+
+- **SKIPPED Senaryo Notu:** `3. Admin Kullanıcı Yönetimi Smoke Testi` içindeki **son aktif Admin koruma testi**, canlı çoklu yönetici veri tabanındaki seed yönetici hesaplarını değiştirmemek amacıyla bilinçli olarak `SKIPPED` bırakılmıştır. Bu iş kuralı Faz 5 otomatik SQL testlerinde ve iki eşzamanlı `psql` oturumuyla (Senaryo A) ayrıca doğrulanmıştır.
+
+#### 2. Çevrimdışı Regresyon ve Derleme
+
+- **Debug & Release MSBuild:** `0` hata, `0` uyarı.
+- **PowerShell 5.1 ASCII & Parser kontrolü:** `6/6` Admin scripti `0` non-ASCII byte, `0` parser hatası.
+- **`--allow-write` koruması:** Bayraksız çağrı `ExitCode = 1` ile engellendi.
+- **Çevrimdışı Admin regresyon testleri:** `41/41 PASS` (`6.5.4: 15/15`, `6.5.5: 13/13`, `6.5.6: 13/13`).
+
+---
+
+## Faz 6.5 (6.5.1–6.5.7) Genel Kapanış Özeti
+
+Gaziden yönetici panelinin tamamı gerçek **PostgreSQL 18.1 (`gaziden_db`, `gaziden_app`)** altyapısına başarıyla entegre edilmiş ve doğrulanmıştır:
+
+| Alt Faz | Kapsam | Durum |
+|---|---|---|
+| **6.5.1** | Read-only teknik keşif ve Admin entegrasyon tasarımı | Tamamlandı |
+| **6.5.2** | `AdminForm`, gerçek Admin giriş yönlendirmesi ve `AdminDashboardControl` | Canlı + Manuel PASS |
+| **6.5.3** | `UserManagementControl`, `CreateUserForm`, `EditUserForm`, `UserDetailForm` | Canlı + Manuel PASS |
+| **6.5.4** | `ListingManagementControl`, `ListingDetailForm`, `EditListingForm`, `ListingModerationForm` | Canlı + Manuel PASS |
+| **6.5.5** | `VehicleManagementControl`, `BrandEditorForm`, `VehicleModelEditorForm` (`vw_brand_statistics`) | Canlı + Manuel PASS |
+| **6.5.6** | `ReportsControl` (15/15 PostgreSQL rapor fonksiyonu + yerleşim düzeltmesi) | Canlı + Manuel PASS |
+| **6.5.7** | Toplu Admin regresyon (`test_admin_regression.ps1`, 7/7 PASS, eşzamanlılık, oturum ve 9/9 bütünlük) | Canlı + Çevrimdışı PASS |
+
+- Tüm standart kullanıcı (Faz 6.4) ve yönetici (Faz 6.5) ekranları gerçek PostgreSQL servisleri üzerinden çalışmaktadır; mevcut Mock sınıfları ve önizleme uyumluluğu korunmuştur.

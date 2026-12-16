@@ -34,6 +34,7 @@ namespace Gaziden_VTYS_Proje
         private const string AdminListingSmokeTestArgument = "--admin-listing-smoke-test";
         private const string AdminCatalogSmokeTestArgument = "--admin-catalog-smoke-test";
         private const string AdminReportSmokeTestArgument = "--admin-report-smoke-test";
+        private const string Phase657AdminRegressionArgument = "--phase6-5-7-admin-regression";
         private const string GdiBenchmarkArgument = "--gdi-benchmark";
         private const string AllowWriteArgument = "--allow-write";
 
@@ -138,6 +139,13 @@ namespace Gaziden_VTYS_Proje
             {
                 ConfigureCliUtf8Streams();
                 return RunAdminReportSmokeTest();
+            }
+
+            if (HasArgument(args, Phase657AdminRegressionArgument))
+            {
+                ConfigureCliUtf8Streams();
+                bool allowWrite = HasArgument(args, AllowWriteArgument);
+                return RunPhase657AdminRegression(allowWrite);
             }
 
             if (HasArgument(args, ProvisionSeedPasswordArgument))
@@ -3567,6 +3575,361 @@ namespace Gaziden_VTYS_Proje
                 Console.Out.Flush();
                 Console.Error.Flush();
             }
+        }
+
+        private static int RunPhase657AdminRegression(bool allowWrite)
+        {
+            if (!allowWrite)
+            {
+                Console.Error.WriteLine("[PHASE-6.5.7] FAIL: Güvenlik gereği --allow-write bayrağı olmadan yazma regresyonu çalıştırılmaz.");
+                return 1;
+            }
+
+            AppServiceContainer container = null;
+            int seedAdminId = 0;
+            int seedUserId = 0;
+            int tempAdminId = 0;
+            int tempBrandId = 0;
+            int tempModelId = 0;
+            int tempListingId = 0;
+
+            try
+            {
+                Console.WriteLine("[PHASE-6.5.7] === Faz 6.5.7 Admin Genişletilmiş Regresyon Testi ===");
+                container = AppServiceContainer.CreateFromEnvironment();
+                DbConnectionFactory factory = container.ConnectionFactory;
+
+                using (NpgsqlConnection conn = factory.OpenConnectionAsync().GetAwaiter().GetResult())
+                {
+                    using (NpgsqlCommand cmd = factory.CreateCommand(conn, "SELECT user_id FROM public.users WHERE role = 'Admin' AND status = 'Active' ORDER BY user_id ASC LIMIT 1;"))
+                    {
+                        object v = cmd.ExecuteScalarAsync().GetAwaiter().GetResult();
+                        if (v == null || v == DBNull.Value) throw new InvalidOperationException("Aktif Admin hesabı bulunamadı.");
+                        seedAdminId = Convert.ToInt32(v);
+                    }
+
+                    using (NpgsqlCommand cmd = factory.CreateCommand(conn, "SELECT user_id FROM public.users WHERE role = 'User' AND status = 'Active' ORDER BY user_id ASC LIMIT 1;"))
+                    {
+                        object v = cmd.ExecuteScalarAsync().GetAwaiter().GetResult();
+                        if (v == null || v == DBNull.Value) throw new InvalidOperationException("Aktif standart User hesabı bulunamadı.");
+                        seedUserId = Convert.ToInt32(v);
+                    }
+                }
+
+                // 0. Başlangıç 9 tablo kayıt sayısı snapshot'ı
+                Dictionary<string, long> beforeCounts = CaptureCoreTableCounts(factory);
+                Console.WriteLine("[PHASE-6.5.7] Baseline Table Snapshot    : PASS (9 tables captured)");
+
+                // 1. Aktif Admin oturumunun pasifleştirilmesi ve rol değişikliği + Yetkisiz erişim / Oturum izolasyonu
+                string tag = "f657_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                string tempAdminEmail = tag + "@example.com";
+                string tempAdminPwd = "AdmReg!" + tag.Substring(5, 6) + "9";
+                string pwdHash = container.PasswordHasher.HashPassword(tempAdminPwd);
+
+                tempAdminId = container.AdminUserRepository.CreateUserAsync(
+                    seedAdminId,
+                    "Regresyon",
+                    "Admin",
+                    tempAdminEmail,
+                    "05559998877",
+                    UserRole.Admin,
+                    UserStatus.Active,
+                    pwdHash).GetAwaiter().GetResult();
+
+                Models.Auth.LoginResult loginRes = container.AuthService.LoginAsync(tempAdminEmail, tempAdminPwd).GetAwaiter().GetResult();
+                if (!loginRes.IsSuccess || !container.SessionManager.IsAdmin)
+                {
+                    throw new InvalidOperationException("Geçici Admin girişi başarısız oldu.");
+                }
+
+                AdminDashboardReadResult dashOk = container.AdminDashboardService.GetDashboardDataAsync().GetAwaiter().GetResult();
+                if (!dashOk.IsSuccess) throw new InvalidOperationException("Aktif geçici Admin ile Dashboard okunamadı.");
+
+                // 1a. Çalışma sırasında Admin hesabını pasifleştir
+                container.AdminUserRepository.ChangeUserStatusAsync(seedAdminId, tempAdminId, UserStatus.Inactive).GetAwaiter().GetResult();
+                AdminDashboardReadResult dashAfterDeactivate = container.AdminDashboardService.GetDashboardDataAsync().GetAwaiter().GetResult();
+                AdminUserListReadResult userAfterDeactivate = container.AdminUserService.GetUsersAsync().GetAwaiter().GetResult();
+                AdminListingListReadResult listAfterDeactivate = container.AdminListingService.GetListingsAsync().GetAwaiter().GetResult();
+                AdminCatalogSnapshotReadResult catAfterDeactivate = container.AdminCatalogService.GetCatalogSnapshotAsync().GetAwaiter().GetResult();
+                AdminReportOverviewReadResult repAfterDeactivate = container.AdminReportService.GetOverviewStatsAsync().GetAwaiter().GetResult();
+
+                if (dashAfterDeactivate.IsSuccess || !dashAfterDeactivate.SessionInvalidated ||
+                    userAfterDeactivate.IsSuccess || !userAfterDeactivate.SessionInvalidated ||
+                    listAfterDeactivate.IsSuccess || !listAfterDeactivate.SessionInvalidated ||
+                    catAfterDeactivate.IsSuccess || !catAfterDeactivate.SessionInvalidated ||
+                    repAfterDeactivate.IsSuccess || !repAfterDeactivate.SessionInvalidated)
+                {
+                    throw new InvalidOperationException("Pasifleştirilen aktif Admin oturumu tüm servislerde geçersiz kılınmadı.");
+                }
+
+                // 1b. Tekrar aktifleştir, giriş yap ve rolünü User'a düşür
+                container.AdminUserRepository.ChangeUserStatusAsync(seedAdminId, tempAdminId, UserStatus.Active).GetAwaiter().GetResult();
+                Models.Auth.LoginResult reloginRes = container.AuthService.LoginAsync(tempAdminEmail, tempAdminPwd).GetAwaiter().GetResult();
+                if (!reloginRes.IsSuccess) throw new InvalidOperationException("Tekrar aktifleştirilen Admin giriş yapamadı.");
+
+                container.AdminUserRepository.ChangeUserRoleAsync(seedAdminId, tempAdminId, UserRole.User).GetAwaiter().GetResult();
+                AdminDashboardReadResult dashAfterDemote = container.AdminDashboardService.GetDashboardDataAsync().GetAwaiter().GetResult();
+                if (dashAfterDemote.IsSuccess || (!dashAfterDemote.SessionInvalidated && !dashAfterDemote.AccessDenied))
+                {
+                    throw new InvalidOperationException("Rolü User'a düşürülen aktif Admin oturumu engellenmedi.");
+                }
+
+                // 1c. Standart User oturumuyla 5 Admin servisine yetkisiz erişim reddi + Logout izolasyonu
+                container.AuthService.Logout();
+                Models.Auth.LoginResult stdLogin = container.AuthService.LoginAsync(tempAdminEmail, tempAdminPwd).GetAwaiter().GetResult();
+                if (!stdLogin.IsSuccess || container.SessionManager.IsAdmin)
+                {
+                    throw new InvalidOperationException("User rolüne düşürülen hesap standart kullanıcı olarak giriş yapamadı.");
+                }
+
+                if (container.AdminDashboardService.GetDashboardDataAsync().GetAwaiter().GetResult().IsSuccess ||
+                    container.AdminUserService.GetUsersAsync().GetAwaiter().GetResult().IsSuccess ||
+                    container.AdminListingService.GetListingsAsync().GetAwaiter().GetResult().IsSuccess ||
+                    container.AdminCatalogService.GetCatalogSnapshotAsync().GetAwaiter().GetResult().IsSuccess ||
+                    container.AdminReportService.GetOverviewStatsAsync().GetAwaiter().GetResult().IsSuccess)
+                {
+                    throw new InvalidOperationException("Standart User oturumu bir Admin servisine erişebildi.");
+                }
+
+                container.AuthService.Logout();
+                if (!container.AdminDashboardService.GetDashboardDataAsync().GetAwaiter().GetResult().SessionInvalidated ||
+                    !container.AdminReportService.GetOverviewStatsAsync().GetAwaiter().GetResult().SessionInvalidated)
+                {
+                    throw new InvalidOperationException("Logout sonrası oturum izolasyonu doğrulanamadı.");
+                }
+                Console.WriteLine("[PHASE-6.5.7] Admin Session & Role Guard : PASS (Deactivate + Demote + 5-Service Isolation)");
+
+                // 2. Eşzamanlı katalog mutasyonları (mükerrer marka ve mükerrer model yarışı)
+                string raceBrandName = "RaceBrand_" + tag;
+                Task<VehicleBrandModel> bTask1 = Task.Run(() => container.AdminCatalogRepository.CreateBrandAsync(seedAdminId, raceBrandName, true));
+                Task<VehicleBrandModel> bTask2 = Task.Run(() => container.AdminCatalogRepository.CreateBrandAsync(seedAdminId, raceBrandName, true));
+
+                int brandSuccess = 0;
+                int brandDup23505 = 0;
+                Task<VehicleBrandModel>[] bTasks = { bTask1, bTask2 };
+                for (int i = 0; i < bTasks.Length; i++)
+                {
+                    try
+                    {
+                        VehicleBrandModel b = bTasks[i].GetAwaiter().GetResult();
+                        if (b != null && b.Id > 0)
+                        {
+                            tempBrandId = b.Id;
+                            brandSuccess++;
+                        }
+                    }
+                    catch (PostgresException pgEx) when (pgEx.SqlState == "23505")
+                    {
+                        brandDup23505++;
+                    }
+                }
+                if (brandSuccess != 1 || brandDup23505 != 1)
+                {
+                    throw new InvalidOperationException("Eşzamanlı marka ekleme yarışı beklenen 1 PASS + 1 23505 sonucunu vermedi.");
+                }
+
+                string raceModelName = "RaceModel_" + tag;
+                Task<VehicleModelEntry> mTask1 = Task.Run(() => container.AdminCatalogRepository.CreateModelAsync(seedAdminId, tempBrandId, raceModelName, true));
+                Task<VehicleModelEntry> mTask2 = Task.Run(() => container.AdminCatalogRepository.CreateModelAsync(seedAdminId, tempBrandId, raceModelName, true));
+
+                int modelSuccess = 0;
+                int modelDup23505 = 0;
+                Task<VehicleModelEntry>[] mTasks = { mTask1, mTask2 };
+                for (int i = 0; i < mTasks.Length; i++)
+                {
+                    try
+                    {
+                        VehicleModelEntry m = mTasks[i].GetAwaiter().GetResult();
+                        if (m != null && m.Id > 0)
+                        {
+                            tempModelId = m.Id;
+                            modelSuccess++;
+                        }
+                    }
+                    catch (PostgresException pgEx) when (pgEx.SqlState == "23505")
+                    {
+                        modelDup23505++;
+                    }
+                }
+                if (modelSuccess != 1 || modelDup23505 != 1)
+                {
+                    throw new InvalidOperationException("Eşzamanlı model ekleme yarışı beklenen 1 PASS + 1 23505 sonucunu vermedi.");
+                }
+                Console.WriteLine("[PHASE-6.5.7] Concurrent Catalog Race    : PASS (Brand 1+1 23505, Model 1+1 23505)");
+
+                // 3. Eşzamanlı moderasyon (sp_restrict_listing & sp_remove_listing_restriction yarışı)
+                List<VehicleCategoryModel> cats = container.CatalogRepository.GetActiveCategoriesAsync().GetAwaiter().GetResult();
+                List<CityModel> cities = container.CatalogRepository.GetCitiesAsync().GetAwaiter().GetResult();
+                List<DistrictModel> districts = container.CatalogRepository.GetDistrictsByCityIdAsync(cities[0].CityId).GetAwaiter().GetResult();
+
+                byte[] validPng;
+                using (Bitmap tmpBmp = new Bitmap(8, 8))
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    tmpBmp.Save(ms, ImageFormat.Png);
+                    validPng = ms.ToArray();
+                }
+
+                CreateListingDbResult tempListing = container.ListingRepository.CreateListingAsync(seedUserId, new CreateListingDbCommand
+                {
+                    ModelId = tempModelId,
+                    CategoryId = cats[0].CategoryId,
+                    DistrictId = districts[0].DistrictId,
+                    TrimLevel = "RaceMod",
+                    ModelYear = 2022,
+                    Mileage = 20000,
+                    FuelType = "Benzin",
+                    Transmission = "Otomatik",
+                    BodyType = "Sedan",
+                    Color = "Beyaz",
+                    VehicleCondition = "İkinci El",
+                    EngineDisplacementCc = 1598,
+                    EnginePowerHp = 132,
+                    DriveType = "Önden Çekiş",
+                    HasHeavyDamageRecord = false,
+                    Title = "Faz 6.5.7 Eszamanli Moderasyon " + tag,
+                    Description = "Faz 6.5.7 geçici eşzamanlı moderasyon test ilanıdır.",
+                    Price = 690000m,
+                    IsExchangeAvailable = false,
+                    HasWarranty = false,
+                    ImageData = new[] { validPng },
+                    ImageFileNames = new[] { "mod_race.png" },
+                    ImageMimeTypes = new[] { "image/png" },
+                    ImageDisplayOrders = new short[] { 1 }
+                }).GetAwaiter().GetResult();
+                tempListingId = tempListing.ListingId;
+
+                Task<int> rTask1 = Task.Run(() => container.AdminListingRepository.RestrictListingAsync(seedAdminId, tempListingId, "Uygunsuz içerik", "Yarış 1"));
+                Task<int> rTask2 = Task.Run(() => container.AdminListingRepository.RestrictListingAsync(seedAdminId, tempListingId, "Uygunsuz içerik", "Yarış 2"));
+
+                int rSuccess = 0;
+                int rP0001 = 0;
+                Task<int>[] rTasks = { rTask1, rTask2 };
+                for (int i = 0; i < rTasks.Length; i++)
+                {
+                    try
+                    {
+                        if (rTasks[i].GetAwaiter().GetResult() > 0) rSuccess++;
+                    }
+                    catch (PostgresException pgEx) when (pgEx.SqlState == "P0001")
+                    {
+                        rP0001++;
+                    }
+                }
+                if (rSuccess != 1 || rP0001 != 1)
+                {
+                    throw new InvalidOperationException("Eşzamanlı Restrict yarışı beklenen 1 PASS + 1 P0001 sonucunu vermedi.");
+                }
+
+                Task<int> uTask1 = Task.Run(() => container.AdminListingRepository.RemoveListingRestrictionAsync(seedAdminId, tempListingId, "Kaldır 1"));
+                Task<int> uTask2 = Task.Run(() => container.AdminListingRepository.RemoveListingRestrictionAsync(seedAdminId, tempListingId, "Kaldır 2"));
+
+                int uSuccess = 0;
+                int uP0001 = 0;
+                Task<int>[] uTasks = { uTask1, uTask2 };
+                for (int i = 0; i < uTasks.Length; i++)
+                {
+                    try
+                    {
+                        if (uTasks[i].GetAwaiter().GetResult() > 0) uSuccess++;
+                    }
+                    catch (PostgresException pgEx) when (pgEx.SqlState == "P0001")
+                    {
+                        uP0001++;
+                    }
+                }
+                if (uSuccess != 1 || uP0001 != 1)
+                {
+                    throw new InvalidOperationException("Eşzamanlı RemoveRestriction yarışı beklenen 1 PASS + 1 P0001 sonucunu vermedi.");
+                }
+                Console.WriteLine("[PHASE-6.5.7] Concurrent Moderation Race : PASS (Restrict 1+1 P0001, Remove 1+1 P0001)");
+
+                // 4. Temizlik ve 9 tablo veri bütünlüğü doğrulaması
+                container.AdminListingRepository.DeleteListingAsAdminAsync(seedAdminId, tempListingId).GetAwaiter().GetResult();
+                tempListingId = 0;
+                container.AdminCatalogRepository.DeleteModelAsync(seedAdminId, tempModelId).GetAwaiter().GetResult();
+                tempModelId = 0;
+                container.AdminCatalogRepository.DeleteBrandAsync(seedAdminId, tempBrandId).GetAwaiter().GetResult();
+                tempBrandId = 0;
+                container.AdminUserRepository.DeleteUserAsync(seedAdminId, tempAdminId).GetAwaiter().GetResult();
+                tempAdminId = 0;
+
+                Dictionary<string, long> afterCounts = CaptureCoreTableCounts(factory);
+                foreach (KeyValuePair<string, long> kv in beforeCounts)
+                {
+                    if (afterCounts[kv.Key] != kv.Value)
+                    {
+                        throw new InvalidOperationException("Veri bütünlüğü uyuşmazlığı: " + kv.Key + " önce=" + kv.Value + ", sonra=" + afterCounts[kv.Key]);
+                    }
+                }
+                Console.WriteLine("[PHASE-6.5.7] Data Integrity & Cleanup   : PASS (9/9 tables exact match, 0 residue)");
+                Console.WriteLine("[PHASE-6.5.7] ADMIN EXTENDED REGRESSION  : PASS");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("[PHASE-6.5.7] ADMIN EXTENDED REGRESSION  : FAIL -> " + ex.Message);
+                return 1;
+            }
+            finally
+            {
+                if (container != null && seedAdminId > 0)
+                {
+                    if (tempListingId > 0)
+                    {
+                        try { container.AdminListingRepository.DeleteListingAsAdminAsync(seedAdminId, tempListingId).GetAwaiter().GetResult(); }
+                        catch { Console.Error.WriteLine("[PHASE-6.5.7] Failsafe Cleanup WARN: listing_id=" + tempListingId); }
+                    }
+                    if (tempModelId > 0)
+                    {
+                        try { container.AdminCatalogRepository.DeleteModelAsync(seedAdminId, tempModelId).GetAwaiter().GetResult(); }
+                        catch { Console.Error.WriteLine("[PHASE-6.5.7] Failsafe Cleanup WARN: model_id=" + tempModelId); }
+                    }
+                    if (tempBrandId > 0)
+                    {
+                        try { container.AdminCatalogRepository.DeleteBrandAsync(seedAdminId, tempBrandId).GetAwaiter().GetResult(); }
+                        catch { Console.Error.WriteLine("[PHASE-6.5.7] Failsafe Cleanup WARN: brand_id=" + tempBrandId); }
+                    }
+                    if (tempAdminId > 0)
+                    {
+                        try { container.AdminUserRepository.DeleteUserAsync(seedAdminId, tempAdminId).GetAwaiter().GetResult(); }
+                        catch { Console.Error.WriteLine("[PHASE-6.5.7] Failsafe Cleanup WARN: user_id=" + tempAdminId); }
+                    }
+                }
+
+                if (container != null)
+                {
+                    container.Dispose();
+                    Console.WriteLine("[PHASE-6.5.7] Resource Disposal          : Completed");
+                }
+
+                Console.Out.Flush();
+                Console.Error.Flush();
+            }
+        }
+
+        private static Dictionary<string, long> CaptureCoreTableCounts(DbConnectionFactory factory)
+        {
+            string[] tables =
+            {
+                "users", "brands", "vehicle_models", "vehicle_categories",
+                "vehicles", "listings", "listing_images", "favorites", "moderation_history"
+            };
+
+            Dictionary<string, long> counts = new Dictionary<string, long>();
+            using (NpgsqlConnection conn = factory.OpenConnectionAsync().GetAwaiter().GetResult())
+            {
+                for (int i = 0; i < tables.Length; i++)
+                {
+                    string sql = "SELECT COUNT(*)::BIGINT FROM public." + tables[i] + ";";
+                    using (NpgsqlCommand cmd = factory.CreateCommand(conn, sql))
+                    {
+                        counts[tables[i]] = Convert.ToInt64(cmd.ExecuteScalarAsync().GetAwaiter().GetResult());
+                    }
+                }
+            }
+
+            return counts;
         }
 
         private static int? FindAnyHiddenOrPassiveOwnerListingIdReadOnly(DbConnectionFactory factory)
