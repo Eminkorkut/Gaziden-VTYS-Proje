@@ -14,6 +14,7 @@ using Gaziden_VTYS_Proje.Config;
 using Gaziden_VTYS_Proje.Data.Postgres;
 using Gaziden_VTYS_Proje.Helpers;
 using Gaziden_VTYS_Proje.Models;
+using Gaziden_VTYS_Proje.Models.Reports;
 using Gaziden_VTYS_Proje.Services;
 using Npgsql;
 
@@ -32,6 +33,7 @@ namespace Gaziden_VTYS_Proje
         private const string AdminUserSmokeTestArgument = "--admin-user-smoke-test";
         private const string AdminListingSmokeTestArgument = "--admin-listing-smoke-test";
         private const string AdminCatalogSmokeTestArgument = "--admin-catalog-smoke-test";
+        private const string AdminReportSmokeTestArgument = "--admin-report-smoke-test";
         private const string GdiBenchmarkArgument = "--gdi-benchmark";
         private const string AllowWriteArgument = "--allow-write";
 
@@ -130,6 +132,12 @@ namespace Gaziden_VTYS_Proje
                 ConfigureCliUtf8Streams();
                 bool allowWrite = HasArgument(args, AllowWriteArgument);
                 return RunAdminCatalogSmokeTest(allowWrite);
+            }
+
+            if (HasArgument(args, AdminReportSmokeTestArgument))
+            {
+                ConfigureCliUtf8Streams();
+                return RunAdminReportSmokeTest();
             }
 
             if (HasArgument(args, ProvisionSeedPasswordArgument))
@@ -3421,6 +3429,139 @@ namespace Gaziden_VTYS_Proje
                 {
                     container.Dispose();
                     Console.WriteLine("[ADMIN-CATALOG] Resource Disposal        : Completed");
+                }
+
+                Console.Out.Flush();
+                Console.Error.Flush();
+            }
+        }
+
+        private static int RunAdminReportSmokeTest()
+        {
+            AppServiceContainer container = null;
+            try
+            {
+                Console.WriteLine("[ADMIN-REPORT] === Faz 6.5.6 Admin Reports Read-Only Smoke Test ===");
+                container = AppServiceContainer.CreateFromEnvironment();
+                DbConnectionFactory factory = container.ConnectionFactory;
+                AdminReportRepository reportRepo = container.AdminReportRepository;
+                AdminReportService reportSvc = container.AdminReportService;
+
+                int adminUserId;
+                int standardUserId;
+                using (NpgsqlConnection conn = factory.OpenConnectionAsync().GetAwaiter().GetResult())
+                {
+                    using (NpgsqlCommand cmd = factory.CreateCommand(conn, "SELECT user_id FROM public.users WHERE role = 'Admin' AND status = 'Active' ORDER BY user_id ASC LIMIT 1;"))
+                    {
+                        object v = cmd.ExecuteScalarAsync().GetAwaiter().GetResult();
+                        if (v == null || v == DBNull.Value) throw new InvalidOperationException("Aktif Admin hesabı bulunamadı.");
+                        adminUserId = Convert.ToInt32(v);
+                    }
+
+                    using (NpgsqlCommand cmd = factory.CreateCommand(conn, "SELECT user_id FROM public.users WHERE role = 'User' AND status = 'Active' ORDER BY user_id ASC LIMIT 1;"))
+                    {
+                        object v = cmd.ExecuteScalarAsync().GetAwaiter().GetResult();
+                        if (v == null || v == DBNull.Value) throw new InvalidOperationException("Aktif standart User hesabı bulunamadı.");
+                        standardUserId = Convert.ToInt32(v);
+                    }
+                }
+
+                // 1. Özet istatistikler ve filtre seçenekleri
+                ReportOverviewStats overview = reportRepo.GetOverviewStatsAsync(adminUserId).GetAwaiter().GetResult();
+                Tuple<List<VehicleBrandModel>, List<CityModel>> filterOpts = reportRepo.GetFilterOptionsAsync(adminUserId).GetAwaiter().GetResult();
+                if (filterOpts.Item1.Count == 0 || filterOpts.Item2.Count == 0)
+                {
+                    throw new InvalidOperationException("Rapor marka/şehir filtre seçenekleri boş döndü.");
+                }
+                List<VehicleModelEntry> brandModels = reportRepo.GetModelsByBrandAsync(adminUserId, filterOpts.Item1[0].Id).GetAwaiter().GetResult();
+                Console.WriteLine("[ADMIN-REPORT] Overview & Filters        : PASS (Listings=" + overview.TotalListings + ", Visible=" + overview.VisibleListings + ", Brands=" + filterOpts.Item1.Count + ", Cities=" + filterOpts.Item2.Count + ", Models0=" + brandModels.Count + ")");
+
+                // 2. Tüm 15 rapor fonksiyonunu çalıştır ve sütun/satır/kaynak sözleşmesini doğrula
+                IReadOnlyList<ReportDefinition> defs = reportSvc.GetReportDefinitions();
+                if (defs.Count != 15)
+                {
+                    throw new InvalidOperationException("Beklenen rapor tanımı sayısı 15, bulunan: " + defs.Count);
+                }
+
+                for (int i = 0; i < defs.Count; i++)
+                {
+                    ReportDefinition def = defs[i];
+                    ReportParameters p = new ReportParameters
+                    {
+                        ReportType = def.Type,
+                        ListingScope = def.DefaultScope,
+                        ResultLimit = def.SupportsResultLimit ? (int?)10 : null
+                    };
+
+                    ReportResult res = reportRepo.ExecuteReportAsync(adminUserId, def, p).GetAwaiter().GetResult();
+                    if (res == null || res.Columns.Count == 0 || res.DataSource != AdminReportRepository.PostgresDataSourceName)
+                    {
+                        throw new InvalidOperationException("Rapor sonucu geçersiz: " + def.Type);
+                    }
+
+                    Console.WriteLine(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "[ADMIN-REPORT] R{0:00} {1,-32}: PASS (Rows={2}, Cols={3}, Chart={4})",
+                        (int)def.Type,
+                        def.CodeSlug,
+                        res.TotalRowCount,
+                        res.Columns.Count,
+                        res.Chart != null ? res.Chart.Kind.ToString() : "None"));
+                }
+
+                // 3. Boş sonuç (gelecek tarih aralığı) doğrulaması
+                ReportDefinition r04 = reportSvc.GetReportDefinition(ReportType.ListingsByDateRange);
+                ReportResult emptyRes = reportRepo.ExecuteReportAsync(adminUserId, r04, new ReportParameters
+                {
+                    ReportType = ReportType.ListingsByDateRange,
+                    ListingScope = ReportListingScope.All,
+                    StartDate = new DateTime(2099, 1, 1),
+                    EndDate = new DateTime(2099, 1, 2)
+                }).GetAwaiter().GetResult();
+                if (emptyRes == null || emptyRes.TotalRowCount != 0)
+                {
+                    throw new InvalidOperationException("Gelecek tarih aralığı için boş sonuç bekleniyordu.");
+                }
+                Console.WriteLine("[ADMIN-REPORT] Empty Result Handling     : PASS (Rows=0)");
+
+                // 4. Standart kullanıcı 42501 reddi ve oturumsuz servis reddi
+                bool nonAdminRejected = false;
+                try
+                {
+                    reportRepo.GetOverviewStatsAsync(standardUserId).GetAwaiter().GetResult();
+                }
+                catch (PostgresException pgEx) when (pgEx.SqlState == "42501")
+                {
+                    nonAdminRejected = true;
+                }
+                if (!nonAdminRejected)
+                {
+                    throw new InvalidOperationException("Standart kullanıcı ile rapor sorgusu 42501 ile reddedilmedi.");
+                }
+
+                AdminReportExecutionResult unauthExec = reportSvc.GenerateReportAsync(new ReportParameters
+                {
+                    ReportType = ReportType.ListingStatusDistribution
+                }).GetAwaiter().GetResult();
+                if (unauthExec.IsSuccess || !unauthExec.SessionInvalidated)
+                {
+                    throw new InvalidOperationException("Oturumsuz AdminReportService erişimi reddedilmedi.");
+                }
+                Console.WriteLine("[ADMIN-REPORT] Auth & Service Guard      : PASS (SQLSTATE 42501 + Unauth rejected)");
+                Console.WriteLine("[ADMIN-REPORT] ADMIN REPORT SMOKE TEST   : PASS (15/15 Reports + Guards)");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("[ADMIN-REPORT] ADMIN REPORT SMOKE TEST   : FAIL -> " + ex.Message);
+                return 1;
+            }
+            finally
+            {
+                if (container != null)
+                {
+                    container.Dispose();
+                    Console.WriteLine("[ADMIN-REPORT] Resource Disposal         : Completed");
                 }
 
                 Console.Out.Flush();

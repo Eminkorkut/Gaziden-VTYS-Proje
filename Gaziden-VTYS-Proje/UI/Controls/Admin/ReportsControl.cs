@@ -5,11 +5,15 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Gaziden_VTYS_Proje.Data.Mock;
 using Gaziden_VTYS_Proje.Helpers;
 using Gaziden_VTYS_Proje.Models;
 using Gaziden_VTYS_Proje.Models.Reports;
+using Gaziden_VTYS_Proje.Security;
+using Gaziden_VTYS_Proje.Services;
 using Gaziden_VTYS_Proje.Services.Reports;
 using Gaziden_VTYS_Proje.UI.Theme;
 
@@ -57,9 +61,18 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
         private PreviewAppContext _appContext;
         private SessionContext _sessionContext;
         private IReportService _reportService;
+        private AdminReportService _adminReportService;
+        private SessionManager _sessionManager;
+        private bool _isPostgresMode;
+        private bool _pgFiltersLoaded;
+        private CancellationTokenSource _loadCts;
+        private CancellationTokenSource _modelCts;
+        private CancellationTokenSource _reportCts;
         private ReportResult _currentResult;
         private bool _isReportStale;
         private bool _isInitializing;
+
+        public event EventHandler SessionInvalidated;
 
         public ReportResult CurrentResult
         {
@@ -87,6 +100,12 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             pnlScrollHost.AutoScroll = true;
 
             PopulateStaticSelectors();
+            Disposed += ReportsControl_Disposed;
+        }
+
+        private void ReportsControl_Disposed(object sender, EventArgs e)
+        {
+            CancelPendingOperations();
         }
 
         private void ApplyTheme()
@@ -157,12 +176,18 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             }
         }
 
-        protected override void OnLoad(EventArgs e)
+        protected override async void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
             if (!IsInDesignMode())
             {
                 SyncContentWidth();
+                if (_isPostgresMode)
+                {
+                    await RefreshPostgresAsync();
+                    return;
+                }
+
                 if (_reportService != null)
                 {
                     RefreshOverviewStatistics();
@@ -173,6 +198,356 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
         private bool IsInDesignMode()
         {
             return LicenseManager.UsageMode == LicenseUsageMode.Designtime || DesignMode;
+        }
+
+        public void SetPostgresServices(AdminReportService adminReportService, SessionManager sessionManager)
+        {
+            if (adminReportService == null) throw new ArgumentNullException("adminReportService");
+            if (sessionManager == null) throw new ArgumentNullException("sessionManager");
+
+            _adminReportService = adminReportService;
+            _sessionManager = sessionManager;
+            _isPostgresMode = true;
+            _pgFiltersLoaded = false;
+            _appContext = null;
+            _reportService = null;
+            _sessionContext = sessionManager.CurrentSession;
+
+            lblDataSource.Text = "Veri Kaynağı: " + _adminReportService.DataSourceName;
+
+            // Mock şehir ve marka seçeneklerini temizle
+            _isInitializing = true;
+            try
+            {
+                cmbBrand.Items.Clear();
+                cmbBrand.Items.Add(new IdNameItem { Id = null, Text = "Tümü" });
+                cmbBrand.SelectedIndex = 0;
+
+                cmbModel.Items.Clear();
+                cmbModel.Items.Add(new IdNameItem { Id = null, Text = "Tümü" });
+                cmbModel.SelectedIndex = 0;
+
+                cmbCity.Items.Clear();
+                cmbCity.Items.Add("Tümü");
+                cmbCity.SelectedIndex = 0;
+
+                if (cmbReportCategory.Items.Count > 0 && cmbReportCategory.SelectedIndex < 0)
+                {
+                    cmbReportCategory.SelectedIndex = 0;
+                }
+            }
+            finally
+            {
+                _isInitializing = false;
+            }
+
+            PopulateReportTypesForCategory();
+        }
+
+        public void CancelPendingOperations()
+        {
+            if (_loadCts != null)
+            {
+                try { _loadCts.Cancel(); } catch (ObjectDisposedException) { }
+                _loadCts.Dispose();
+                _loadCts = null;
+            }
+
+            if (_modelCts != null)
+            {
+                try { _modelCts.Cancel(); } catch (ObjectDisposedException) { }
+                _modelCts.Dispose();
+                _modelCts = null;
+            }
+
+            if (_reportCts != null)
+            {
+                try { _reportCts.Cancel(); } catch (ObjectDisposedException) { }
+                _reportCts.Dispose();
+                _reportCts = null;
+            }
+        }
+
+        public async Task RefreshPostgresAsync()
+        {
+            if (!_isPostgresMode || _adminReportService == null || IsDisposed)
+            {
+                return;
+            }
+
+            if (_loadCts != null)
+            {
+                try { _loadCts.Cancel(); } catch (ObjectDisposedException) { }
+                _loadCts.Dispose();
+            }
+
+            CancellationTokenSource cts = new CancellationTokenSource();
+            _loadCts = cts;
+
+            btnRefresh.Enabled = false;
+            UseWaitCursor = true;
+            try
+            {
+                AdminReportOverviewReadResult overviewRes = await _adminReportService.GetOverviewStatsAsync(cts.Token);
+                if (IsDisposed || cts.IsCancellationRequested) return;
+
+                if (overviewRes == null || overviewRes.SessionInvalidated)
+                {
+                    RaiseSessionInvalidated(overviewRes != null ? overviewRes.ErrorMessage : null);
+                    return;
+                }
+
+                if (overviewRes.IsSuccess && overviewRes.Stats != null)
+                {
+                    BindOverviewStats(overviewRes.Stats);
+                }
+                else if (!string.IsNullOrWhiteSpace(overviewRes.ErrorMessage))
+                {
+                    lblValidation.Text = overviewRes.ErrorMessage;
+                }
+
+                if (!_pgFiltersLoaded)
+                {
+                    AdminReportFilterOptionsReadResult optRes = await _adminReportService.GetFilterOptionsAsync(cts.Token);
+                    if (IsDisposed || cts.IsCancellationRequested) return;
+
+                    if (optRes == null || optRes.SessionInvalidated)
+                    {
+                        RaiseSessionInvalidated(optRes != null ? optRes.ErrorMessage : null);
+                        return;
+                    }
+
+                    if (optRes.IsSuccess)
+                    {
+                        PopulatePostgresFilterOptions(optRes.Brands, optRes.Cities);
+                        _pgFiltersLoaded = true;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    btnRefresh.Enabled = true;
+                    UseWaitCursor = false;
+                }
+            }
+        }
+
+        private void BindOverviewStats(ReportOverviewStats stats)
+        {
+            lblTotalListings.Text = stats.TotalListings.ToString("N0", TrCulture);
+            lblVisibleListings.Text = stats.VisibleListings.ToString("N0", TrCulture);
+            lblAveragePrice.Text = stats.AverageVisiblePrice.HasValue
+                ? string.Format(TrCulture, "{0:N0} TL", stats.AverageVisiblePrice.Value)
+                : "Veri Yok";
+            lblTotalFavorites.Text = stats.TotalFavorites.ToString("N0", TrCulture);
+        }
+
+        private void PopulatePostgresFilterOptions(List<VehicleBrandModel> brands, List<CityModel> cities)
+        {
+            IdNameItem prevBrand = cmbBrand.SelectedItem as IdNameItem;
+            int? prevBrandId = prevBrand != null ? prevBrand.Id : null;
+            string prevCity = cmbCity.SelectedItem as string;
+
+            _isInitializing = true;
+            try
+            {
+                cmbBrand.Items.Clear();
+                cmbBrand.Items.Add(new IdNameItem { Id = null, Text = "Tümü" });
+                if (brands != null)
+                {
+                    for (int i = 0; i < brands.Count; i++)
+                    {
+                        string suffix = brands[i].IsActive ? string.Empty : " (Pasif)";
+                        cmbBrand.Items.Add(new IdNameItem { Id = brands[i].Id, Text = brands[i].Name + suffix });
+                    }
+                }
+
+                int bIdx = 0;
+                if (prevBrandId.HasValue)
+                {
+                    for (int i = 0; i < cmbBrand.Items.Count; i++)
+                    {
+                        IdNameItem it = (IdNameItem)cmbBrand.Items[i];
+                        if (it.Id.HasValue && it.Id.Value == prevBrandId.Value) { bIdx = i; break; }
+                    }
+                }
+                cmbBrand.SelectedIndex = bIdx;
+
+                cmbCity.Items.Clear();
+                cmbCity.Items.Add("Tümü");
+                if (cities != null)
+                {
+                    for (int i = 0; i < cities.Count; i++)
+                    {
+                        cmbCity.Items.Add(cities[i].Name);
+                    }
+                }
+
+                int cIdx = !string.IsNullOrEmpty(prevCity) ? cmbCity.Items.IndexOf(prevCity) : 0;
+                cmbCity.SelectedIndex = cIdx >= 0 ? cIdx : 0;
+            }
+            finally
+            {
+                _isInitializing = false;
+            }
+        }
+
+        private async Task LoadPostgresModelsForBrandAsync(int? brandId)
+        {
+            if (_modelCts != null)
+            {
+                try { _modelCts.Cancel(); } catch (ObjectDisposedException) { }
+                _modelCts.Dispose();
+            }
+
+            _isInitializing = true;
+            try
+            {
+                cmbModel.Items.Clear();
+                cmbModel.Items.Add(new IdNameItem { Id = null, Text = "Tümü" });
+                cmbModel.SelectedIndex = 0;
+            }
+            finally
+            {
+                _isInitializing = false;
+            }
+
+            if (!brandId.HasValue || brandId.Value <= 0 || _adminReportService == null) return;
+
+            CancellationTokenSource cts = new CancellationTokenSource();
+            _modelCts = cts;
+            try
+            {
+                AdminReportModelsByBrandReadResult res = await _adminReportService.GetModelsByBrandAsync(brandId.Value, cts.Token);
+                if (IsDisposed || cts.IsCancellationRequested) return;
+
+                if (res == null || res.SessionInvalidated)
+                {
+                    RaiseSessionInvalidated(res != null ? res.ErrorMessage : null);
+                    return;
+                }
+
+                if (!res.IsSuccess || res.Models == null) return;
+
+                _isInitializing = true;
+                try
+                {
+                    cmbModel.Items.Clear();
+                    cmbModel.Items.Add(new IdNameItem { Id = null, Text = "Tümü" });
+                    for (int i = 0; i < res.Models.Count; i++)
+                    {
+                        string suffix = res.Models[i].IsActive ? string.Empty : " (Pasif)";
+                        cmbModel.Items.Add(new IdNameItem { Id = res.Models[i].Id, Text = res.Models[i].Name + suffix });
+                    }
+                    cmbModel.SelectedIndex = 0;
+                }
+                finally
+                {
+                    _isInitializing = false;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
+        public async Task<bool> RunCurrentReportPostgresAsync()
+        {
+            lblValidation.Text = string.Empty;
+
+            if (!_isPostgresMode || _adminReportService == null)
+            {
+                lblValidation.Text = "PostgreSQL raporlama servisi başlatılmadı.";
+                return false;
+            }
+
+            ReportParameters parameters = BuildCurrentParameters();
+            if (parameters == null)
+            {
+                lblValidation.Text = "Lütfen bir rapor türü seçin.";
+                return false;
+            }
+
+            string validationErr = AdminReportService.ValidateParameters(parameters);
+            if (validationErr != null)
+            {
+                lblValidation.Text = validationErr;
+                return false;
+            }
+
+            if (_reportCts != null)
+            {
+                try { _reportCts.Cancel(); } catch (ObjectDisposedException) { }
+                _reportCts.Dispose();
+            }
+
+            CancellationTokenSource cts = new CancellationTokenSource();
+            _reportCts = cts;
+
+            btnRunReport.Enabled = false;
+            btnExportCsv.Enabled = false;
+            UseWaitCursor = true;
+            try
+            {
+                AdminReportExecutionResult execRes = await _adminReportService.GenerateReportAsync(parameters, cts.Token);
+                if (IsDisposed || cts.IsCancellationRequested) return false;
+
+                if (execRes == null || execRes.SessionInvalidated)
+                {
+                    RaiseSessionInvalidated(execRes != null ? execRes.ErrorMessage : null);
+                    return false;
+                }
+
+                if (!execRes.IsSuccess || execRes.Report == null)
+                {
+                    lblValidation.Text = execRes.ErrorMessage ?? "Rapor hesaplanamadı.";
+                    return false;
+                }
+
+                _currentResult = execRes.Report;
+                _isReportStale = false;
+                BindReportResult(execRes.Report);
+
+                AdminReportOverviewReadResult overviewRes = await _adminReportService.GetOverviewStatsAsync(cts.Token);
+                if (!IsDisposed && !cts.IsCancellationRequested && overviewRes != null && overviewRes.IsSuccess && overviewRes.Stats != null)
+                {
+                    BindOverviewStats(overviewRes.Stats);
+                }
+
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    btnRunReport.Enabled = true;
+                    UseWaitCursor = false;
+                }
+            }
+        }
+
+        private void RaiseSessionInvalidated(string message)
+        {
+            if (!string.IsNullOrWhiteSpace(message))
+            {
+                MessageBox.Show(FindForm(), message, "Gaziden — Oturum", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+
+            EventHandler handler = SessionInvalidated;
+            if (handler != null)
+            {
+                handler(this, EventArgs.Empty);
+            }
         }
 
         public void SetContext(PreviewAppContext appContext, SessionContext sessionContext)
@@ -294,14 +669,18 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         private void PopulateReportTypesForCategory()
         {
-            if (_reportService == null || !(cmbReportCategory.SelectedItem is CategoryItem)) return;
+            IReadOnlyList<ReportDefinition> defs = _isPostgresMode
+                ? (_adminReportService != null ? _adminReportService.GetReportDefinitions() : null)
+                : (_reportService != null ? _reportService.GetReportDefinitions() : null);
+
+            if (defs == null || !(cmbReportCategory.SelectedItem is CategoryItem)) return;
 
             ReportCategory cat = ((CategoryItem)cmbReportCategory.SelectedItem).Category;
             _isInitializing = true;
             try
             {
                 cmbReportType.Items.Clear();
-                foreach (ReportDefinition def in _reportService.GetReportDefinitions().Where(d => d.Category == cat))
+                foreach (ReportDefinition def in defs.Where(d => d.Category == cat))
                 {
                     cmbReportType.Items.Add(new ReportTypeItem { Definition = def });
                 }
@@ -321,8 +700,9 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         public void SelectReportType(ReportType reportType)
         {
-            if (_reportService == null) return;
-            ReportDefinition def = _reportService.GetReportDefinition(reportType);
+            ReportDefinition def = _isPostgresMode
+                ? (_adminReportService != null ? _adminReportService.GetReportDefinition(reportType) : null)
+                : (_reportService != null ? _reportService.GetReportDefinition(reportType) : null);
             if (def == null) return;
 
             for (int i = 0; i < cmbReportCategory.Items.Count; i++)
@@ -459,6 +839,7 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             pnlReportSummary.Visible = true;
             lblResultCount.Text = string.Format(TrCulture, "{0} • {1:N0} satır", result.Title, result.TotalRowCount);
             lblGeneratedAt.Text = string.Format(TrCulture, "Hesaplama: {0:dd.MM.yyyy HH:mm:ss} • {1}", result.GeneratedAt, result.DataSource);
+            lblGeneratedAt.Left = lblResultCount.Right + 16;
             lblReportStatus.ForeColor = AppTheme.Success;
             lblReportStatus.Text = "Güncel";
 
@@ -580,7 +961,15 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         public bool CanExportCurrentReport(out string errorMessage)
         {
-            if (!InMemoryListingStore.EnsureActiveAdminSession(_sessionContext, _appContext != null ? _appContext.UserStore : null, out errorMessage))
+            if (_isPostgresMode)
+            {
+                if (_sessionManager == null || !_sessionManager.IsAdmin)
+                {
+                    errorMessage = "Bu işlem yalnızca aktif yönetici oturumları için yetkilendirilmiştir.";
+                    return false;
+                }
+            }
+            else if (!InMemoryListingStore.EnsureActiveAdminSession(_sessionContext, _appContext != null ? _appContext.UserStore : null, out errorMessage))
             {
                 return false;
             }
@@ -837,13 +1226,28 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
 
         private void SyncContentWidth()
         {
-            int available = Math.Max(600, pnlScrollHost.ClientSize.Width - pnlScrollHost.Padding.Horizontal - 6);
-            tlpRoot.MaximumSize = new Size(available, 0);
-            if (tlpRoot.Width != available)
+            if (IsDisposed || pnlScrollHost == null || tlpRoot == null)
             {
-                tlpRoot.Width = available;
+                return;
             }
+
+            // tlpRoot.Dock = DockStyle.Top iken yatay genislik pnlScrollHost istemci alanini otomatik doldurur;
+            // dikeyde ise AutoSize (GrowAndShrink) ile icerige gore buyur.
+            if (tlpRoot.MaximumSize != Size.Empty)
+            {
+                tlpRoot.MaximumSize = Size.Empty;
+            }
+
+            if (pnlReportSummary != null && pnlReportSummary.Visible)
+            {
+                lblGeneratedAt.Left = lblResultCount.Right + 16;
+                int statusWidth = Math.Min(300, Math.Max(100, pnlReportSummary.ClientSize.Width - lblGeneratedAt.Right - 24));
+                lblReportStatus.Width = statusWidth;
+                lblReportStatus.Left = Math.Max(lblGeneratedAt.Right + 8, pnlReportSummary.ClientSize.Width - pnlReportSummary.Padding.Right - statusWidth);
+            }
+
             pnlScrollHost.HorizontalScroll.Visible = false;
+            tlpRoot.PerformLayout();
             pnlScrollHost.PerformLayout();
             pnlChart.Invalidate();
         }
@@ -858,15 +1262,27 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             if (!_isInitializing) OnReportTypeSelected();
         }
 
-        private void CmbBrand_SelectedIndexChanged(object sender, EventArgs e)
+        private async void CmbBrand_SelectedIndexChanged(object sender, EventArgs e)
         {
             if (_isInitializing) return;
             IdNameItem sel = cmbBrand.SelectedItem as IdNameItem;
+            if (_isPostgresMode)
+            {
+                await LoadPostgresModelsForBrandAsync(sel != null ? sel.Id : null);
+                return;
+            }
+
             PopulateModelParameterForBrand(sel != null ? sel.Id : null);
         }
 
-        private void BtnRunReport_Click(object sender, EventArgs e)
+        private async void BtnRunReport_Click(object sender, EventArgs e)
         {
+            if (_isPostgresMode)
+            {
+                await RunCurrentReportPostgresAsync();
+                return;
+            }
+
             RunCurrentReport();
         }
 
@@ -875,8 +1291,19 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             ClearParameters();
         }
 
-        private void BtnRefresh_Click(object sender, EventArgs e)
+        private async void BtnRefresh_Click(object sender, EventArgs e)
         {
+            if (_isPostgresMode)
+            {
+                _pgFiltersLoaded = false;
+                await RefreshPostgresAsync();
+                if (_currentResult != null && !IsDisposed)
+                {
+                    await RunCurrentReportPostgresAsync();
+                }
+                return;
+            }
+
             RefreshOverviewStatistics();
             if (_currentResult != null)
             {

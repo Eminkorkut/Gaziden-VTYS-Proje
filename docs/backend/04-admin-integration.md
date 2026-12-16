@@ -202,3 +202,47 @@ powershell -ExecutionPolicy Bypass -File database\setup\test_admin_catalog_smoke
 #### 4. Sonraki Faza Bırakılan Kapsam
 
 - Eşzamanlı katalog mutasyonları ve kapsamlı admin regresyon doğrulamaları **Faz 6.5.7** kapsamına bırakılmıştır.
+
+---
+
+## Faz 6.5.6 — PostgreSQL Admin Rapor Yönetimi
+
+### Eklenen / Güncellenen Bileşenler
+
+- `Models/AdminReportModels.cs` — Rapor üst özet istatistikleri, marka/model/şehir filtre seçenekleri ve rapor yürütme sonuç modelleri.
+- `Data/Postgres/AdminReportRepository.cs` — `08_report_queries.sql` içindeki 15 salt okunur PostgreSQL rapor fonksiyonunun (`fn_report_listing_status_distribution` .. `fn_report_sold_listing_ratio`) tamamı, üst özet istatistik sorgusu ve filtre seçenekleri; her sorguda aynı `RepeatableRead`/`ReadCommitted` transaction içinde `fn_assert_active_admin` doğrulaması, NULL/boş sonuç güvenliği, `DateTimeOffset` -> yerel tarih dönüşümü ve grafik veri üretimi.
+- `Services/AdminReportService.cs` — `RequireAdminSession`, canlı `ValidateCurrentSessionAsync`, `SessionId` doğrulaması, 15 rapor tanımı (`ReportDefinition`), kapsamlı parametre doğrulaması (`ValidateParameters`) ve `PostgresErrorTranslator` hata çevirimi.
+- `Services/AppServiceContainer.cs` ve `Gaziden-VTYS-Proje.csproj` — `AdminReportRepository` ve `AdminReportService` kaydı.
+- `UI/Controls/Admin/ReportsControl.cs` — `SetPostgresServices`, `RefreshPostgresAsync`, `RunCurrentReportPostgresAsync`, `CancelPendingOperations` ve `SessionInvalidated` eklendi; Mock uyumluluğu korunarak tüm filtreler, 4 grafik türü (`Donut`, `HorizontalBar`, `VerticalBar`, `Line`), tablo ve CSV dışa aktarma gerçek PostgreSQL verilerine bağlandı.
+- `AdminForm.cs` — `NavigateToReports()` PostgreSQL modunda etkinleştirildi; `SessionInvalidated` ve `CancelPendingOperations()` bağlandı.
+
+### Doğrulanmış Test Sonuçları (Faz 6.5.6)
+
+#### 1. Native PostgreSQL Salt Okunur Smoke Testi (Kullanıcı Tarafından Doğrulandı)
+
+Komut:
+```powershell
+powershell -ExecutionPolicy Bypass -File database\setup\test_admin_report_smoke.ps1 -Configuration Release
+```
+
+- **Sonuç:** `15/15 PASS`, `Process Exit Code: 0` (tamamen salt okunur; veritabanı verisi değiştirilmedi).
+- **Doğrulanan senaryolar:**
+  1. Üst özet istatistikleri ve PostgreSQL marka/model/şehir filtre seçenekleri.
+  2. `R01`–`R15` arası 15 PostgreSQL rapor fonksiyonunun tamamının parametreli yürütülmesi ve sütun/veri kaynağı doğrulaması.
+  3. Gelecek tarih aralığıyla boş sonuç (`0` satır) güvenliği.
+  4. Standart kullanıcı ile `SQLSTATE 42501` yetki reddi ve oturumsuz servis reddi.
+
+#### 2. Çevrimdışı Testler, Yerleşim Düzeltmesi ve Derleme
+
+- **Debug & Release MSBuild:** `0` hata, `0` uyarı.
+- **Çevrimdışı testler:** `13/13 PASS` (parametre doğrulama, kapsam eşleştirme, 15 rapor tanımı, oturum/rol korumaları, saf 7-bit ASCII ve PowerShell 5.1 parser doğrulaması).
+- **`ReportsControl` Yerleşim Düzeltmesi:** `tlpRoot` konteynerine `Dock = DockStyle.Top` eklenerek (`AutoSize = true` / `GrowAndShrink` dikey büyüme korunarak) tüm içerik alanının pencere boyutlandırma ve Windows DPI ölçeklendirmesinde kırpılma olmadan doldurulması sağlandı (`1200×800` → `1135 px`, `1440×900` → `1392 px`); `lblDataSource` ve `pnlReportSummary` hizalamaları düzeltildi.
+
+#### 3. Kullanıcı Onaylı Manuel WinForms Testleri
+
+- Raporlar ve İstatistikler ekranının tam genişlikte, kırpılma olmadan görüntülenmesi.
+- Rapor kategorisi/türü seçimi, filtre/tarih aralığı parametreleri, tablo, grafik ve CSV dışa aktarma akışları.
+
+#### 4. Sonraki Faza Bırakılan Kapsam
+
+- Tüm yönetici modüllerinin toplu regresyon ve uçtan uca kapanış doğrulaması **Faz 6.5.7** kapsamına bırakılmıştır.

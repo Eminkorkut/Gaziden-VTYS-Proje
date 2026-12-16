@@ -138,14 +138,13 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             this.tlpRoot.Controls.Add(this.pnlReportSummary, 0, 3);
             this.tlpRoot.Controls.Add(this.pnlChartCard, 0, 4);
             this.tlpRoot.Controls.Add(this.pnlResultsCard, 0, 5);
-            this.tlpRoot.Location = new System.Drawing.Point(24, 18);
+            this.tlpRoot.Dock = System.Windows.Forms.DockStyle.Top;
             this.tlpRoot.Name = "tlpRoot";
             this.tlpRoot.RowCount = 6;
             for (int i = 0; i < 6; i++)
             {
                 this.tlpRoot.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.AutoSize));
             }
-            this.tlpRoot.Size = new System.Drawing.Size(1100, 1080);
 
             // pnlHeader
             this.pnlHeader.Controls.Add(this.pnlHeaderLeft);
@@ -157,14 +156,15 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             this.pnlHeaderRight.Controls.Add(this.lblDataSource);
             this.pnlHeaderRight.Controls.Add(this.btnRefresh);
             this.pnlHeaderRight.Dock = System.Windows.Forms.DockStyle.Right;
-            this.pnlHeaderRight.Width = 370;
+            this.pnlHeaderRight.Width = 412;
 
+            this.lblDataSource.AutoEllipsis = true;
             this.lblDataSource.BackColor = System.Drawing.Color.FromArgb(31, 41, 55);
             this.lblDataSource.Font = new System.Drawing.Font("Segoe UI Semibold", 8.25F, System.Drawing.FontStyle.Bold);
             this.lblDataSource.ForeColor = System.Drawing.Color.FromArgb(255, 214, 0);
             this.lblDataSource.Location = new System.Drawing.Point(4, 12);
             this.lblDataSource.Name = "lblDataSource";
-            this.lblDataSource.Size = new System.Drawing.Size(216, 30);
+            this.lblDataSource.Size = new System.Drawing.Size(252, 30);
             this.lblDataSource.Text = "Veri Kaynağı: Bellek İçi Önizleme";
             this.lblDataSource.TextAlign = System.Drawing.ContentAlignment.MiddleCenter;
 
@@ -174,9 +174,9 @@ namespace Gaziden_VTYS_Proje.UI.Controls.Admin
             this.btnRefresh.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
             this.btnRefresh.Font = new System.Drawing.Font("Segoe UI Semibold", 9F, System.Drawing.FontStyle.Bold);
             this.btnRefresh.ForeColor = System.Drawing.Color.FromArgb(31, 41, 55);
-            this.btnRefresh.Location = new System.Drawing.Point(228, 8);
+            this.btnRefresh.Location = new System.Drawing.Point(264, 8);
             this.btnRefresh.Name = "btnRefresh";
-            this.btnRefresh.Size = new System.Drawing.Size(140, 38);
+            this.btnRefresh.Size = new System.Drawing.Size(144, 38);
             this.btnRefresh.Text = "Verileri Yenile";
             this.btnRefresh.UseVisualStyleBackColor = false;
             this.btnRefresh.Click += new System.EventHandler(this.BtnRefresh_Click);

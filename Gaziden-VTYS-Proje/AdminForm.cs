@@ -266,6 +266,11 @@ namespace Gaziden_VTYS_Proje
             {
                 _vehicleManagementControl.CancelPendingOperations();
             }
+
+            if (_reportsControl != null && !_reportsControl.IsDisposed)
+            {
+                _reportsControl.CancelPendingOperations();
+            }
         }
 
         private void AdminForm_FormClosing(object sender, FormClosingEventArgs e)
@@ -507,25 +512,49 @@ namespace Gaziden_VTYS_Proje
 
         public void NavigateToReports()
         {
-            if (_isPostgresMode)
-            {
-                ShowPlannedModuleMessage("Raporlar ekranının 15 PostgreSQL fonksiyonu ile entegrasyonu Faz 6.5.6 kapsamında etkinleştirilecektir. Gerçek yönetici oturumu ile bellek içi önizleme verileri karıştırılmamaktadır.");
-                return;
-            }
-
+            bool createdNow = false;
             if (_reportsControl == null || _reportsControl.IsDisposed)
             {
                 _reportsControl = new ReportsControl();
                 _reportsControl.Dock = DockStyle.Fill;
-                _reportsControl.SetContext(_appContext, _sessionContext);
+                if (_isPostgresMode)
+                {
+                    _reportsControl.SetPostgresServices(
+                        _serviceContainer.AdminReportService,
+                        _serviceContainer.SessionManager);
+                    _reportsControl.SessionInvalidated += ReportsControl_SessionInvalidated;
+                }
+                else
+                {
+                    _reportsControl.SetContext(_appContext, _sessionContext);
+                }
+                createdNow = true;
             }
-            else
+            else if (!_isPostgresMode)
             {
                 _reportsControl.RefreshOverviewStatistics();
             }
 
             ShowContentControl(_reportsControl);
             SetActiveNavigationButton(btnReports);
+
+            if (_isPostgresMode && !createdNow)
+            {
+                TriggerReportsRefreshAsync();
+            }
+        }
+
+        private async void TriggerReportsRefreshAsync()
+        {
+            if (_reportsControl != null && !_reportsControl.IsDisposed)
+            {
+                await _reportsControl.RefreshPostgresAsync();
+            }
+        }
+
+        private void ReportsControl_SessionInvalidated(object sender, EventArgs e)
+        {
+            HandleSessionInvalidated();
         }
 
         private void ShowPlannedModuleMessage(string message)
