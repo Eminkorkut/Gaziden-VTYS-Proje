@@ -169,19 +169,36 @@ powershell -ExecutionPolicy Bypass -File database\setup\test_admin_listing_smoke
 - `BrandEditorForm.cs` ve `VehicleModelEditorForm.cs` — Mevcut Mock overload'ları korunarak PostgreSQL overload'ları eklendi; `VehicleModelEditorForm` üzerinde `vehicles` tablosunda kullanılan modeller için marka seçimi (`cmbBrand`) kilitlenir ve sunucu tarafı `trg_vehicle_model_brand_change_guard` trigger'ı korunur.
 - `AdminForm.cs` — `NavigateToVehicleManagement()` PostgreSQL modunda etkinleştirildi; `SessionInvalidated` ve `CancelPendingOperations()` bağlandı.
 
-### Doğrulama Komutu (Canlı PostgreSQL — Kullanıcı Tarafından Çalıştırılır)
+### Doğrulanmış Test Sonuçları (Faz 6.5.5)
 
+#### 1. Native PostgreSQL Smoke Testi (Kullanıcı Tarafından Doğrulandı)
+
+Komut:
 ```powershell
 powershell -ExecutionPolicy Bypass -File database\setup\test_admin_catalog_smoke.ps1 -Configuration Release -AllowWrite
 ```
 
-- Test kapsamı (8 grup, geçici marka/model/ilan fixture'ları üzerinde, `finally` failsafe temizlikli):
-  1. Katalog snapshot ve `vw_brand_statistics` doğrulaması.
+- **Sonuç:** `8/8 PASS`, `Process Exit Code: 0`
+- **Doğrulanan senaryolar:**
+  1. Katalog snapshot ve `vw_brand_statistics` görünümü.
   2. Marka oluşturma, büyük/küçük harf duyarsız mükerrer marka (`23505`) ve yeniden adlandırma.
   3. Model oluşturma, mükerrer model (`23505`) ve kullanılmamış modelin marka taşıma izni.
   4. Bağlı modeli olan markada FK RESTRICT (`fk_vehicle_models_brand`) koruması.
   5. İlanda kullanılan modelde marka değiştirme koruması (`trg_vehicle_model_brand_change_guard` / `P0001`) ve FK RESTRICT (`fk_vehicles_model`).
   6. Pasif marka ve pasif modelin mevcut ilan görünürlüğünü koruması ve yeni ilan seçiminden düşmesi.
   7. Standart kullanıcı ile `SQLSTATE 42501` reddi ve oturumsuz servis reddi.
-  8. Geçici ilan, model ve markaların temizlenmesi.
-- Canlı PostgreSQL ve manuel WinForms testleri kullanıcı doğrulamasını beklemektedir.
+  8. Geçici ilan, model ve markaların temizlenmesi (seed kayıtlarına dokunulmadı).
+
+#### 2. Çevrimdışı Testler ve Derleme
+
+- **Debug & Release MSBuild:** `0` hata, `0` uyarı.
+- **Çevrimdışı testler:** `13/13 PASS` (ad doğrulama, oturum/rol korumaları, editör constructor overload'ları, kontrol başlangıcı, saf 7-bit ASCII ve PowerShell 5.1 parser doğrulaması).
+
+#### 3. Kullanıcı Onaylı Manuel WinForms Testleri
+
+- Taşıt Kataloğu Yönetimi ekranında marka ve model listeleme, arama, filtreleme ve sıralama.
+- Yeni marka ve model ekleme, düzenleme, aktif/pasif durum geçişleri ve silme işlemleri.
+
+#### 4. Sonraki Faza Bırakılan Kapsam
+
+- Eşzamanlı katalog mutasyonları ve kapsamlı admin regresyon doğrulamaları **Faz 6.5.7** kapsamına bırakılmıştır.
